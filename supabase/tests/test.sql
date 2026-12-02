@@ -1,0 +1,195 @@
+-- Automated checks for supabase/setup.sql (for developers; not needed to run the app).
+-- Run on a LOCAL database prepared with local_auth_stub.sql (see that file). Never on Supabase:
+-- it changes the demo data and creates test accounts. Every check prints PASS or stops with FAIL.
+\set ON_ERROR_STOP 1
+delete from auth.users where id::text like '10000000-%';
+select public.seed_demo_data();
+
+create or replace function pg_temp.login(p uuid) returns void language plpgsql as $$
+begin
+  perform set_config('request.jwt.claim.sub', coalesce(p::text, ''), false);
+  if p is null then execute 'set role anon'; else execute 'set role authenticated'; end if;
+end $$;
+create or replace function pg_temp.ok(cond boolean, label text) returns text language plpgsql as $$
+begin
+  if cond is not true then raise exception 'FAIL: %', label; end if;
+  return 'PASS: ' || label;
+end $$;
+-- expects the SQL to fail with a message containing err
+create or replace function pg_temp.fails(sql text, err text, label text) returns text language plpgsql as $$
+begin
+  begin execute sql;
+  exception when others then
+    if position(err in sqlerrm) > 0 then return 'PASS: ' || label; end if;
+    raise exception 'FAIL: % (got %)', label, sqlerrm;
+  end;
+  raise exception 'FAIL: % (no error)', label;
+end $$;
+
+-- ids of the demo accounts
+\set manager   '''00000000-0000-4000-a000-000000000001'''
+\set secretary '''00000000-0000-4000-a000-000000000002'''
+\set ahmad     '''00000000-0000-4000-a000-000000000003'''
+\set sara      '''00000000-0000-4000-a000-000000000004'''
+\set omar      '''00000000-0000-4000-a000-000000000005'''
+
+-- ---------- NFR-03: sign up needs consent; sign up creates a Client ----------
+select pg_temp.fails($$insert into auth.users (id, email, raw_user_meta_data)
+  values ('10000000-0000-4000-a000-000000000001', 'x@x.com', '{"full_name":"X","data_consent":false}')$$,
+  'CONSENT_REQUIRED', 'NFR-03 sign up without consent is refused');
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('10000000-0000-4000-a000-000000000002', 'newclient@x.com', '{"full_name":"New Client","phone":"0791111111","data_consent":true}'),
+  ('10000000-0000-4000-a000-000000000003', 'trainer2@x.com',  '{"full_name":"Second Trainer","data_consent":true}');
+select pg_temp.ok((select role from users where email = 'newclient@x.com') = 'Client', 'sign up creates a Client');
+update users set role = 'Trainer' where email = 'trainer2@x.com';
+
+-- the second trainer gets a session with the new client (not Ahmad's client)
+insert into sessions (client_id, trainer_id, date_time, booked_by, status)
+values ('10000000-0000-4000-a000-000000000002', '10000000-0000-4000-a000-000000000003', now() + interval '3 days', 'Client', 'Booked');
+insert into packages (client_id, total_sessions, remaining_sessions, purchase_date)
+values ('10000000-0000-4000-a000-000000000002', 4, 4, amman_today());
+
+-- ---------- anon sees nothing ----------
+select pg_temp.login(null);
+select pg_temp.fails('select * from users', 'permission denied', 'anon cannot read users');
+reset role;
+
+-- ---------- NFR-02: trainer sees only his own clients ----------
+select pg_temp.login(:ahmad);
+select pg_temp.ok((select count(*) from sessions where trainer_id <> :ahmad) = 0, 'NFR-02 trainer sees only his sessions');
+select pg_temp.ok(not exists (select 1 from users where email = 'newclient@x.com'), 'NFR-02 trainer cannot see other trainer''s client');
+select pg_temp.ok(exists (select 1 from users where id = :sara), 'trainer sees his client Sara');
+select pg_temp.ok((select count(*) from packages) = 2, 'NFR-02 trainer sees only his clients'' packages');
+select pg_temp.ok(not exists (select 1 from packages where client_id = '10000000-0000-4000-a000-000000000002'), 'NFR-02 no other packages');
+select pg_temp.fails('update packages set remaining_sessions = 8', 'permission denied', 'trainer cannot edit packages directly');
+reset role;
+
+-- ---------- client sees only own data; cannot change role or write sessions ----------
+select pg_temp.login(:sara);
+select pg_temp.ok((select count(*) from sessions where client_id <> :sara) = 0, 'client sees only own sessions');
+select pg_temp.ok((select count(*) from users where role = 'Client' and id <> :sara) = 0, 'client sees no other clients');
+select pg_temp.ok((select remaining_sessions from packages) = 5, 'FR-05 Sara has 5 remaining');
+update users set role = 'Manager' where id = :sara;
+select pg_temp.fails($$insert into sessions (client_id, trainer_id, date_time, booked_by) values (auth.uid(), '00000000-0000-4000-a000-000000000003', now() + interval '5 days', 'Client')$$,
+  'permission denied', 'client cannot insert sessions directly');
+select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values (auth.uid(), amman_today() + 3, '10:00', '11:00')$$,
+  'row-level security', 'FR-04 only trainers add times');
+reset role;
+select pg_temp.ok((select role from users where id = :sara) = 'Client', 'client cannot make himself Manager');
+
+-- ---------- FR-01/02/03: booking ----------
+select pg_temp.login(:sara);
+select pg_temp.ok((select count(*) from available_times where trainer_id = :ahmad) = 2, 'FR-01 Sunday shows 4 PM and 6 PM only (5 PM booked)');
+select pg_temp.ok((select status from book_session((select id from available_times where start_time = '16:00'))) = 'Booked', 'FR-02 Sara books 4 PM');
+select pg_temp.ok(not exists (select 1 from available_times where start_time = '16:00'), 'FR-03 4 PM removed from available times');
+select pg_temp.fails($$select book_session('7e7e3379-0000-4000-a000-000000000000')$$, 'NOT_AVAILABLE', 'booking a time that is gone -> This time is not available');
+reset role;
+
+-- ---------- FR-12: secretary books for a client ----------
+select pg_temp.login(:secretary);
+select pg_temp.ok((select booked_by from book_session((select id from available_times where start_time = '18:00'), :omar)) = 'Secretary', 'FR-12 secretary books 6 PM for Omar');
+select pg_temp.fails($$select book_session(gen_random_uuid(), '00000000-0000-4000-a000-000000000003')$$, 'CLIENT_REQUIRED', 'secretary must choose a Client');
+reset role;
+select pg_temp.login(:ahmad);
+select pg_temp.fails($$select book_session(gen_random_uuid())$$, 'NOT_ALLOWED', 'trainer cannot book');
+
+-- ---------- FR-04: trainer adds/removes times ----------
+insert into available_times (trainer_id, date, start_time, end_time) values (:ahmad, amman_today() + 3, '10:00', '11:00');
+select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values (auth.uid(), amman_today() + 3, '10:30', '11:30')$$, 'TIME_OVERLAP', 'FR-04 overlapping time refused');
+select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values (auth.uid(), amman_today() - 1, '10:00', '11:00')$$, 'TIME_IN_PAST', 'FR-04 past time refused');
+select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values ('10000000-0000-4000-a000-000000000003', amman_today() + 3, '12:00', '13:00')$$, 'row-level security', 'trainer cannot add times for another trainer');
+delete from available_times where date = amman_today() + 3 and start_time = '10:00';
+select pg_temp.ok(not exists (select 1 from available_times where date = amman_today() + 3), 'FR-04 trainer removes a time');
+
+-- ---------- FSM: Booked -> Ended (FR-06), final states ----------
+select pg_temp.fails($$select end_session((select id from sessions where status = 'Booked' and date_time > now() order by date_time limit 1))$$, 'NOT_STARTED', 'cannot end before start time');
+select pg_temp.ok((end_session((select id from sessions where status = 'Booked' and date_time <= now()))->>'remaining_sessions')::int = 4, 'FR-06 end session: Sara 5 -> 4');
+select pg_temp.fails($$select end_session((select id from sessions where status = 'Ended' and package_id is not null order by date_time desc limit 1))$$, 'FINAL_STATE', 'Ended is final (cannot end again)');
+reset role;
+select id as ahmad_session from sessions where trainer_id = :ahmad and status = 'Booked' limit 1 \gset
+select pg_temp.login('10000000-0000-4000-a000-000000000003');
+select pg_temp.fails(format('select end_session(%L)', :'ahmad_session'), 'NOT_ALLOWED', 'another trainer cannot end Ahmad''s session');
+reset role;
+
+-- ---------- FR-07 record payment ----------
+select pg_temp.login(:ahmad);
+select pg_temp.ok((select paid from record_payment(
+  (select s.id from sessions s where s.status = 'Ended' and s.client_id = :omar and not exists (select 1 from payments p where p.session_id = s.id)),
+  20, amman_today(), 'CliQ')), 'FR-07 trainer records a CliQ payment');
+select pg_temp.fails($$select record_payment((select id from sessions where status = 'Booked' limit 1), 20, null, 'Cash')$$, 'NOT_ENDED', 'cannot pay a session that has not ended');
+select pg_temp.fails($$select record_payment((select id from sessions where status = 'Ended' limit 1), 20, null, 'Visa')$$, 'BAD_METHOD', 'method must be Cash or CliQ');
+reset role;
+
+-- ---------- FR-13 / FR-09: cancel with 24 h or more ----------
+select pg_temp.login(:sara);
+select pg_temp.ok((cancel_session((select id from sessions where status = 'Booked' and date_time > now() + interval '24 hours' order by date_time limit 1))->>'status') = 'Cancelled', 'FR-13 cancel >= 24h -> Cancelled');
+select pg_temp.ok((select remaining_sessions from packages) = 4, 'Cancelled deducts nothing');
+select pg_temp.fails($$select cancel_session((select id from sessions where status = 'Cancelled' limit 1))$$, 'FINAL_STATE', 'Cancelled is final');
+select pg_temp.fails($$select cancel_session((select id from sessions where status = 'Ended' limit 1))$$, 'FINAL_STATE', 'cannot cancel an Ended session');
+reset role;
+select pg_temp.login(:ahmad);
+select pg_temp.ok((select count(*) from notifications where type = 'Cancellation') = 1, 'FR-09 trainer notified of cancellation');
+-- trainer adds a slot 3 hours from now for the late-cancel tests
+insert into available_times (trainer_id, date, start_time, end_time)
+select :ahmad, (t)::date, (t)::time, (t + interval '1 hour')::time
+from (select date_trunc('hour', now() at time zone 'Asia/Amman') + interval '3 hours' as t) x
+where (t)::time < time '23:00';
+reset role;
+
+-- ---------- FR-14: late cancel without package -> unpaid payment ----------
+select pg_temp.login(:secretary);
+select book_session((select id from available_times where trainer_id = :ahmad and date >= amman_today() order by date, start_time limit 1), :omar);
+reset role;
+select pg_temp.login(:omar);
+select pg_temp.ok((cancel_session((select id from sessions where status = 'Booked' and date_time < now() + interval '24 hours' limit 1))->>'status') = 'Late Cancelled', 'FR-14 cancel < 24h -> Late Cancelled');
+select pg_temp.ok(exists (select 1 from payments where paid = false and amount = 20 and method is null), 'FR-14 no package -> unpaid 20 JOD payment');
+reset role;
+
+-- ---------- FR-14 with package: Sara late-cancels -> package - 1 ----------
+select pg_temp.login(:ahmad);
+insert into available_times (trainer_id, date, start_time, end_time)
+select :ahmad, (t)::date, (t)::time, (t + interval '30 minutes')::time
+from (select date_trunc('hour', now() at time zone 'Asia/Amman') + interval '2 hours' as t) x;
+reset role;
+select pg_temp.login(:sara);
+select book_session((select id from available_times where trainer_id = :ahmad and date >= amman_today() order by date, start_time limit 1));
+reset role;
+select public.run_scheduled_jobs();
+select pg_temp.ok(not exists (select 1 from notifications where type = 'Reminder 24h' and session_id = (select id from sessions where status='Booked' and client_id = :sara order by booked_at desc limit 1)),
+  'FR-11 no 24h reminder when booked less than 24h before');
+select pg_temp.login(:sara);
+select pg_temp.ok((cancel_session((select id from sessions where status = 'Booked' order by booked_at desc limit 1))->>'status') = 'Late Cancelled', 'FR-14 Sara late cancel');
+select pg_temp.ok((select remaining_sessions from packages) = 3, 'FR-14 with package -> 4 -> 3');
+reset role;
+
+-- ---------- FR-10 / FR-11 reminders ----------
+insert into sessions (client_id, trainer_id, date_time, booked_by, booked_at, status) values
+  (:sara, :ahmad, date_trunc('minute', now()) + interval '30 minutes', 'Client', now() - interval '3 days', 'Booked'),
+  (:sara, :ahmad, date_trunc('minute', now()) + interval '20 hours',   'Client', now() - interval '3 days', 'Booked'),
+  (:sara, :ahmad, date_trunc('minute', now()) + interval '22 hours',   'Client', now() - interval '1 hour', 'Booked');
+select public.run_scheduled_jobs();
+select public.run_scheduled_jobs();  -- running twice must not duplicate
+select pg_temp.ok((select count(*) from notifications where type = 'Reminder 1h' and user_id = :sara) = 1, 'FR-10 one 1-hour reminder');
+select pg_temp.ok((select count(*) from notifications where type = 'Reminder 24h' and user_id = :sara) = 1, 'FR-11 24h reminder only when booked > 24h before');
+
+-- ---------- FR-15: package expiry ----------
+update packages set purchase_date = amman_today() - interval '2 months' where client_id = :sara;
+select public.run_scheduled_jobs();
+select pg_temp.ok(not (select active from packages where client_id = :sara), 'FR-15 package ends 2 months after purchase');
+select pg_temp.ok(public.usable_package(:sara) is null, 'FR-15 expired package is not used');
+
+-- ---------- Manager ----------
+select pg_temp.login(:manager);
+update users set role = 'Secretary' where email = 'newclient@x.com';
+select pg_temp.ok((select count(*) from sessions) >= 10, 'manager sees all sessions');
+reset role;
+select pg_temp.ok((select role from users where email = 'newclient@x.com') = 'Secretary', 'manager can change roles');
+
+-- ---------- FR-08 query used by the Sessions without payment screen ----------
+select pg_temp.ok((select count(*) from sessions s where s.status = 'Ended' and s.package_id is null
+  and not exists (select 1 from payments p where p.session_id = s.id)) = 0, 'FR-08 query (all Omar''s ended sessions now paid)');
+
+-- clean up the extra test accounts and restore the demo
+delete from auth.users where id::text like '10000000-%';
+select public.seed_demo_data();
+select 'ALL TESTS PASSED' as result;
