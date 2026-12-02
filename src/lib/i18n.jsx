@@ -127,7 +127,8 @@ const en = {
   'times.end': 'End',
   'times.addButton': 'Add',
   'times.added': 'Time added.',
-  'times.bookedHint': 'Booked times are removed from this list automatically.',
+  'times.bookedHint': 'Booked times are marked Booked. They cannot be removed, and clients do not see them.',
+  'times.booked': 'Booked',
 
   'session.title': 'Session details',
   'session.pkgInfo': '{r} of {total} sessions left (ends {date})',
@@ -312,7 +313,8 @@ const ar = {
   'times.end': 'النهاية',
   'times.addButton': 'إضافة',
   'times.added': 'تمت إضافة الوقت.',
-  'times.bookedHint': 'الأوقات المحجوزة تُحذف من هذه القائمة تلقائيًا.',
+  'times.bookedHint': 'الأوقات المحجوزة تظهر بعلامة "محجوز"، ولا يمكن حذفها، ولا يراها العملاء.',
+  'times.booked': 'محجوز',
 
   'session.title': 'تفاصيل الجلسة',
   'session.pkgInfo': 'متبقٍ {r} من {total} جلسات (تنتهي {date})',

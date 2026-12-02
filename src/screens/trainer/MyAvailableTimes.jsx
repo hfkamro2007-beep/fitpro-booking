@@ -1,10 +1,11 @@
 // FR-04: the trainer adds or removes his available times for each day.
+// Booked times (is_booked = true, FR-03) are shown as Booked and cannot be removed.
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase.js'
 import { useAuth } from '../../lib/auth.jsx'
 import { useLang } from '../../lib/i18n.jsx'
 import { addDays, ammanToday, dayButtonLabels, fmtClock, fmtDay } from '../../lib/format.js'
-import { Card, Empty, Icon, Loading, Message, Screen } from '../../components/ui.jsx'
+import { Badge, Card, Empty, Icon, Loading, Message, Screen } from '../../components/ui.jsx'
 
 const DAYS_AHEAD = 14
 
@@ -72,7 +73,11 @@ export default function MyAvailableTimes() {
             {times.map((a) => (
               <li key={a.id}>
                 <span>{fmtClock(a.start_time, lang)} – {fmtClock(a.end_time, lang)}</span>
-                <button className="btn btn-small btn-danger-ghost" onClick={() => remove(a.id)}>{t('times.remove')}</button>
+                {a.is_booked ? (
+                  <Badge kind="neutral">{t('times.booked')}</Badge>
+                ) : (
+                  <button className="btn btn-small btn-danger-ghost" onClick={() => remove(a.id)}>{t('times.remove')}</button>
+                )}
               </li>
             ))}
           </ul>

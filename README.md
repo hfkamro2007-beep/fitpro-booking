@@ -77,7 +77,8 @@ install anything to deploy.
    **Copy raw file** button, and paste everything into the editor.
 3. Click **Run**. Supabase may warn about a "destructive operation", because the file resets the demo data.
    Click **Run this query**.
-4. The result should be one row called `seed_demo_data`. To check, open **Table Editor** and you should see
+4. The result should be one row called `seed_demo_data`. If you ran an older version of this file before, just run
+   the new one: it upgrades the tables to the final ERD and keeps existing sessions, each linked to a time. To check, open **Table Editor** and you should see
    the tables `users`, `available_times`, `sessions`, `packages`, `payments`, `notifications` and `app_settings`.
 
 ### Step 3: Two settings and two keys
@@ -155,8 +156,8 @@ If you change an Environment Variable later, go to **Deployments → ⋯ → Red
 |---|---|---|
 | FR-01 | Client sees the trainer's available times | `ChooseTrainerDay.jsx`, `AvailableTimes.jsx` |
 | FR-02 | Client books a free time directly | `AvailableTimes.jsx` → database function `book_session` |
-| FR-03 | The booked time is removed from available times | `book_session` (in the same safe step as the booking) |
-| FR-04 | Trainer adds or removes his available times per day | `MyAvailableTimes.jsx`. The database refuses past or overlapping times |
+| FR-03 | The booked time is no longer offered: `available_times.is_booked` becomes true (the row is kept, and the session points to it through `sessions.time_id`) | `book_session` (in the same safe step as the booking). Client and Secretary screens list only `is_booked = false` |
+| FR-04 | Trainer adds or removes his available times per day | `MyAvailableTimes.jsx`. Booked times are shown as *Booked* and cannot be removed. The database refuses past or overlapping times |
 | FR-05 | Client sees the sessions remaining in his package | `ClientHome.jsx` |
 | FR-06 | Ending a session deducts one session from the package | `SessionDetails.jsx` → `end_session` |
 | FR-07 | Trainer records payment: amount, date, Cash/CliQ, client | `RecordPayment.jsx` → `record_payment` |
@@ -200,8 +201,8 @@ directly. Only these database functions can:
 | 2–3 | Client (or the Secretary, after choosing the client) chooses the trainer and the day |
 | 4 | If the day has no times: *"No available times on this day"*, and the user stays on the day choice |
 | 5 | **Available times** screen: choose a time, press **Book** |
-| 6 | `book_session` deletes the time row and books in one database transaction. If two people press Book at the same moment, the second one finds the time gone and sees *"This time is not available"*, and the list reloads. A unique rule on `sessions (trainer_id, date_time)` is a second guard. This was tested with two simultaneous connections |
-| 7 | The time disappears from available times (FR-03), the session is created as **Booked**, and the confirmation is shown |
+| 6 | `book_session` sets `is_booked = true` **only if it is still false**, in one database statement, and books in the same transaction. If two people press Book at the same moment, the second one waits, finds `is_booked = true` and sees *"This time is not available"*, and the list reloads. Two more guards: `sessions.time_id` is UNIQUE (one time, one session), and a trainer cannot have two active sessions at the same moment. Tested with 2 and with 10 simultaneous connections: exactly one booking succeeded each time |
+| 7 | The time is marked `is_booked = true` (FR-03), the session is created as **Booked** with `time_id` pointing to that time, and the confirmation is shown |
 
 ### Notifications and reminders: what was built
 
@@ -214,32 +215,42 @@ in an **in-app Notifications screen**, for the Client and the Trainer.
   screen opens. So a reminder appears as soon as it is due, even if the scheduler is off. The user sees it the
   next time they open the app. Nothing is sent to the phone.
 
-### Database tables (DFD data stores)
+### Database tables (match the final ERD)
 
-| Table | Columns |
+| ERD entity | Table | Columns |
+|---|---|---|
+| User | `users` | id (= user_id), full_name, email, phone, role (Client / Trainer / Secretary / Manager), data_consent |
+| Available_Time | `available_times` | id (= time_id), trainer_id → users, date, start_time, end_time, is_booked |
+| Session | `sessions` | id (= session_id), client_id → users, trainer_id → users, time_id → available_times (**unique**, required), package_id → packages, date_time, booked_by (Client / Secretary), booked_at, status |
+| Package | `packages` | id (= package_id), client_id → users, total_sessions, remaining_sessions, purchase_date, expiry_date (= purchase_date + 2 months), active |
+| Payment | `payments` | id (= payment_id), session_id → sessions (**unique**), amount (JOD), date, method (Cash / CliQ), paid (true / false) |
+
+The ERD relationships are kept: a User **offers** Available_Times, **books** and **runs** Sessions and **owns**
+Packages; an Available_Time is **booked in** at most one Session (`sessions.time_id` is unique); a Package
+**covers** Sessions; a Session **has** zero or one Payment (`payments.session_id` is unique). A payment has no client column: its client is
+`payments.session_id → sessions.client_id`.
+
+In the database each primary key column is called `id`. The ERD calls it `user_id`, `time_id`, `session_id`,
+`package_id` and `payment_id`. The foreign keys use the ERD names.
+
+**Added during implementation (not in the ERD or the DFD):**
+
+| Table | Why |
 |---|---|
-| `users` | id, full_name, email, phone, role (Client / Trainer / Secretary / Manager), data_consent |
-| `available_times` | id, trainer_id, date, start_time, end_time |
-| `sessions` | id, client_id, trainer_id, date_time, booked_by (Client / Secretary), booked_at, status, package_id |
-| `packages` | id, client_id, total_sessions, remaining_sessions, purchase_date, expiry_date (= purchase_date + 2 months), active |
-| `payments` | id, session_id, client_id, amount (JOD), date, method (Cash / CliQ), paid (true / false) |
-| `notifications` | id, user_id, session_id, type (Cancellation / Reminder 24h / Reminder 1h), created_at |
-| `app_settings` | session_price_jod (demo setting, default 20) |
+| `notifications` (id, user_id, session_id, type, created_at) | Added during implementation for FR-09, FR-10 and FR-11, because the DFD has no data store for notifications |
+| `app_settings` (session_price_jod) | Holds the demo session price used by FR-14 (20 JOD, an assumption, see above) |
 
-**Added during implementation:**
-
-- The `notifications` table was added during implementation for FR-09, FR-10 and FR-11, because the DFD has no
-  data store for notifications.
-- `sessions.package_id` records which package paid for a session (FR-06, FR-14). It lets FR-08 list only the
-  ended sessions that are really unpaid, and not those already covered by a package.
-- `app_settings` holds the demo session price (20 JOD, an assumption, see above).
+Supabase also has its own login tables in the separate `auth` schema (for example `auth.users`, which stores
+passwords). They are part of the Supabase service, not of this design. `users.id` points to `auth.users.id`.
 
 ### Decisions to know about
 
 - Sign-up always creates a **Client**. Only the Manager can change roles (**Users and roles** screen). This is
   enforced by the database.
-- Cancelling a session does **not** put the time back into the available times, because no requirement asks
-  for that. The trainer is notified (FR-09) and can add the time again (FR-04).
+- Cancelling a session does **not** free its time: it stays `is_booked = true`, because no requirement asks to
+  free it. The trainer is notified (FR-09). If he wants to offer that hour again, he adds a **new** available time
+  (FR-04). The database allows this because the old time's session is Cancelled / Late Cancelled.
+- Booked times cannot be deleted. Only `book_session` can set `is_booked`.
 - All times are shown in Amman time.
 
 ---
@@ -302,7 +313,7 @@ src/screens/shared|client|trainer|secretary|manager/   one file per screen
 
 ### For developers: database tests
 
-`supabase/tests/test.sql` checks the security rules (NFR-02, NFR-03), every FSM transition, booking, FR-03,
+`supabase/tests/test.sql` (73 checks) checks the ERD rules (`time_id` required and unique, no `payments.client_id`), the security rules (NFR-02, NFR-03), every FSM transition, booking, FR-03,
 FR-04 and FR-06 to FR-15 against a **local** PostgreSQL. It must never run on the real Supabase project.
 
 ```bash

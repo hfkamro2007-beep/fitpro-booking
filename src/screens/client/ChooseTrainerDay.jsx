@@ -35,10 +35,11 @@ export default function ChooseTrainerDay() {
   }, [])
 
   // Mark the days that have free times for the chosen trainer (FR-01).
+  // Only times with is_booked = false are shown (FR-03).
   useEffect(() => {
     if (!trainer) return
     supabase.from('available_times').select('date, start_time')
-      .eq('trainer_id', trainer).gte('date', today).lte('date', days[days.length - 1])
+      .eq('trainer_id', trainer).eq('is_booked', false).gte('date', today).lte('date', days[days.length - 1])
       .then(({ data }) => {
         const now = new Date()
         setDaysWithTimes(new Set((data || []).filter((a) => slotStart(a.date, a.start_time) > now).map((a) => a.date)))

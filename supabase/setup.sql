@@ -5,6 +5,8 @@
 -- paste this whole file -> Run.
 -- It is safe to run again: it keeps the tables and resets the demo data
 -- (sample times are always placed on the NEXT Sunday after the day you run it).
+-- If you already ran an older version of this file, running this one
+-- upgrades the tables to the final ERD (see "UPGRADE" below).
 --
 -- Contents
 --   1. Tables (DFD data stores): users, available_times, sessions,
@@ -44,14 +46,15 @@ create table if not exists public.users (
 );
 
 -- DFD store: Available Times (FR-01, FR-03, FR-04)
+-- FR-03: a booked time is kept with is_booked = true (not deleted).
 create table if not exists public.available_times (
   id uuid primary key default gen_random_uuid(),
   trainer_id uuid not null references public.users(id) on delete cascade,
   date date not null,
   start_time time not null,
   end_time time not null,
-  check (end_time > start_time),
-  unique (trainer_id, date, start_time)
+  is_booked boolean not null default false,
+  check (end_time > start_time)
 );
 
 -- DFD store: Packages (FR-05, FR-06, FR-14, FR-15)
@@ -77,9 +80,13 @@ create table if not exists public.sessions (
   booked_at timestamptz not null default now(),
   status text not null default 'Booked'
     check (status in ('Booked', 'Ended', 'Cancelled', 'Late Cancelled')),
-  -- Added during implementation: which package paid for this session
-  -- (FR-06 / FR-14). Lets FR-08 skip sessions already covered by a package.
-  package_id uuid references public.packages(id) on delete set null
+  -- Which package paid for this session (FR-06 / FR-14), so FR-08 can skip
+  -- sessions already covered by a package.
+  package_id uuid references public.packages(id) on delete set null,
+  -- The exact available time this session booked. UNIQUE: one time can be
+  -- booked only once ("booked in" 1 : 0..1 in the ERD).
+  time_id uuid constraint sessions_time_id_key unique
+    constraint sessions_time_id_fkey references public.available_times(id)
 );
 
 -- Step 6 of the booking flowchart: the database itself refuses a second
@@ -89,10 +96,12 @@ create unique index if not exists sessions_no_double_booking
   where status in ('Booked', 'Ended');
 
 -- DFD store: Payments (FR-07, FR-08, FR-14)
+-- The client is found through the session: payments.session_id -> sessions.client_id
 create table if not exists public.payments (
   id uuid primary key default gen_random_uuid(),
-  session_id uuid not null references public.sessions(id) on delete cascade,
-  client_id uuid not null references public.users(id) on delete cascade,
+  -- UNIQUE: a session has zero or one payment ("has" 1 : 0..1 in the ERD)
+  session_id uuid not null constraint payments_session_id_key unique
+    references public.sessions(id) on delete cascade,
   amount numeric(10,2) not null check (amount >= 0),   -- JOD
   date date not null,
   method text check (method in ('Cash', 'CliQ')),
@@ -110,6 +119,32 @@ create table if not exists public.notifications (
   created_at timestamptz not null default now(),
   unique (user_id, session_id, type)
 );
+
+-- ---------------------------------------------------------------------
+-- UPGRADE: brings a database made by the first version of this file to
+-- the final ERD. On a new database these lines change nothing.
+-- ---------------------------------------------------------------------
+alter table public.available_times add column if not exists is_booked boolean not null default false;
+alter table public.available_times drop constraint if exists available_times_trainer_id_date_start_time_key;
+alter table public.sessions add column if not exists time_id uuid;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'sessions_time_id_key') then
+    alter table public.sessions add constraint sessions_time_id_key unique (time_id);
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'sessions_time_id_fkey') then
+    alter table public.sessions add constraint sessions_time_id_fkey
+      foreign key (time_id) references public.available_times(id);
+  end if;
+end $$;
+drop policy if exists payments_read on public.payments;   -- it used payments.client_id
+alter table public.payments drop column if exists client_id;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'payments_session_id_key') then
+    alter table public.payments add constraint payments_session_id_key unique (session_id);
+  end if;
+end $$;
 
 -- =====================================================================
 -- 2. HELPER FUNCTIONS
@@ -175,18 +210,27 @@ create trigger on_auth_user_created
 -- =====================================================================
 
 -- FR-04: a trainer may only add future, non-overlapping times.
+-- A time whose session was Cancelled / Late Cancelled stays is_booked = true
+-- (cancelling does not free it), but it no longer blocks the trainer from
+-- adding a NEW time at that hour.
 create or replace function public.check_available_time() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
   v_start timestamptz := (new.date + new.start_time) at time zone 'Asia/Amman';
   v_end   timestamptz := (new.date + new.end_time) at time zone 'Asia/Amman';
 begin
+  if new.is_booked then
+    return new;   -- only the system creates booked rows (sample data / upgrade)
+  end if;
   if v_start <= now() then
     raise exception 'TIME_IN_PAST';
   end if;
   if exists (select 1 from public.available_times a
              where a.trainer_id = new.trainer_id and a.date = new.date
-               and a.start_time < new.end_time and a.end_time > new.start_time) then
+               and a.start_time < new.end_time and a.end_time > new.start_time
+               and (not a.is_booked
+                    or exists (select 1 from public.sessions s
+                               where s.time_id = a.id and s.status in ('Booked', 'Ended')))) then
     raise exception 'TIME_OVERLAP';
   end if;
   if exists (select 1 from public.sessions s
@@ -204,7 +248,7 @@ create trigger available_times_check
 
 -- FR-02 (client books) and FR-12 (secretary books for a client).
 -- Flowchart steps 6 and 7: check again that the time is still free,
--- remove it from available times (FR-03) and create the session as Booked.
+-- mark it as booked (FR-03: is_booked = true) and create the session as Booked.
 create or replace function public.book_session(p_available_time_id uuid, p_client_id uuid default null)
 returns public.sessions
 language plpgsql security definer set search_path = public as $$
@@ -229,9 +273,11 @@ begin
     raise exception 'NOT_ALLOWED';
   end if;
 
-  -- Step 6: deleting the row is atomic. If two people press Book at the
-  -- same moment, the second one waits, then finds nothing to delete.
-  delete from public.available_times where id = p_available_time_id
+  -- Step 6: "only if still free" is checked in the same statement that
+  -- books it. If two people press Book at the same moment, the second one
+  -- waits for the first, then finds is_booked = true and gets nothing.
+  update public.available_times set is_booked = true
+  where id = p_available_time_id and is_booked = false
   returning * into v_slot;
   if not found then
     raise exception 'NOT_AVAILABLE';     -- "This time is not available"
@@ -239,13 +285,15 @@ begin
 
   v_start := (v_slot.date + v_slot.start_time) at time zone 'Asia/Amman';
   if v_start <= now() then
-    raise exception 'NOT_AVAILABLE';     -- (the delete above is undone)
+    raise exception 'NOT_AVAILABLE';     -- (the update above is undone)
   end if;
 
-  -- Step 7: create the session as Booked.
+  -- Step 7: create the session as Booked, linked to its time (time_id).
+  -- Second guards: sessions.time_id is UNIQUE, and a trainer cannot have
+  -- two active sessions at the same moment.
   begin
-    insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status)
-    values (v_client, v_slot.trainer_id, v_start, v_booked_by, now(), 'Booked')
+    insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
+    values (v_client, v_slot.trainer_id, v_start, v_booked_by, now(), 'Booked', v_slot.id)
     returning * into v_session;
   exception when unique_violation then
     raise exception 'NOT_AVAILABLE';
@@ -320,8 +368,8 @@ begin
     if v_pkg is not null then
       update public.packages set remaining_sessions = remaining_sessions - 1 where id = v_pkg;
     else
-      insert into public.payments (session_id, client_id, amount, date, method, paid)
-      values (v_s.id, v_s.client_id, public.session_price(), public.amman_today(), null, false);
+      insert into public.payments (session_id, amount, date, method, paid)
+      values (v_s.id, public.session_price(), public.amman_today(), null, false);
     end if;
   end if;
 
@@ -356,15 +404,44 @@ begin
   if p_amount is null or p_amount <= 0 then
     raise exception 'BAD_AMOUNT';
   end if;
-  if exists (select 1 from public.payments where session_id = p_session_id and paid) then
+  if exists (select 1 from public.payments where session_id = p_session_id) then
     raise exception 'ALREADY_PAID';
   end if;
 
-  insert into public.payments (session_id, client_id, amount, date, method, paid)
-  values (v_s.id, v_s.client_id, p_amount, coalesce(p_date, public.amman_today()), p_method, true)
+  insert into public.payments (session_id, amount, date, method, paid)
+  values (v_s.id, p_amount, coalesce(p_date, public.amman_today()), p_method, true)
   returning * into v_p;
   return v_p;
 end $$;
+
+-- Creates an already-booked available time for a session start and returns
+-- its id. Used by the sample data and by the upgrade below (sessions made
+-- before time_id existed), so every session points to its exact time.
+create or replace function public.booked_time(p_trainer uuid, p_start timestamptz) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare
+  v_local timestamp := p_start at time zone 'Asia/Amman';
+  v_id uuid;
+begin
+  insert into public.available_times (trainer_id, date, start_time, end_time, is_booked)
+  values (p_trainer, v_local::date, v_local::time,
+          case when v_local::time > time '22:59:59' then time '23:59:59'
+               else v_local::time + interval '1 hour' end,
+          true)
+  returning id into v_id;
+  return v_id;
+end $$;
+
+-- UPGRADE (continued): link older sessions to a time, then make time_id
+-- required, as in the ERD (every session books exactly one time).
+do $$
+declare r record;
+begin
+  for r in select id, trainer_id, date_time from public.sessions where time_id is null loop
+    update public.sessions set time_id = public.booked_time(r.trainer_id, r.date_time) where id = r.id;
+  end loop;
+end $$;
+alter table public.sessions alter column time_id set not null;
 
 -- =====================================================================
 -- 5. REMINDERS AND PACKAGE EXPIRY
@@ -447,12 +524,13 @@ create policy users_manager_update on public.users for update to authenticated
 -- only the trainer adds or removes his own (FR-04).
 drop policy if exists times_read on public.available_times;
 create policy times_read on public.available_times for select to authenticated using (true);
+-- A trainer can only add free times and remove times that are not booked.
 drop policy if exists times_insert on public.available_times;
 create policy times_insert on public.available_times for insert to authenticated
-  with check (trainer_id = auth.uid() and public.my_role() = 'Trainer');
+  with check (trainer_id = auth.uid() and public.my_role() = 'Trainer' and is_booked = false);
 drop policy if exists times_delete on public.available_times;
 create policy times_delete on public.available_times for delete to authenticated
-  using (trainer_id = auth.uid() and public.my_role() = 'Trainer');
+  using (trainer_id = auth.uid() and public.my_role() = 'Trainer' and is_booked = false);
 
 -- sessions: read only. Changes happen through the functions in part 4.
 drop policy if exists sessions_read on public.sessions;
@@ -470,13 +548,15 @@ create policy packages_read on public.packages for select to authenticated using
   or (public.my_role() = 'Trainer' and public.is_my_client(client_id))   -- NFR-02
 );
 
--- payments: read only (recorded through record_payment).
+-- payments: read only (recorded through record_payment). The client of a
+-- payment is found through its session.
 drop policy if exists payments_read on public.payments;
 create policy payments_read on public.payments for select to authenticated using (
-  client_id = auth.uid()
-  or public.my_role() = 'Manager'
+  public.my_role() = 'Manager'
   or exists (select 1 from public.sessions s
-             where s.id = payments.session_id and s.trainer_id = auth.uid())  -- NFR-02
+             where s.id = payments.session_id
+               and (s.client_id = auth.uid()          -- the client's own payments
+                    or s.trainer_id = auth.uid()))    -- NFR-02: only his own sessions
 );
 
 -- notifications: each user sees only his own.
@@ -488,6 +568,7 @@ create policy notifications_read on public.notifications for select to authentic
 revoke insert, update, delete on public.sessions, public.packages, public.payments,
   public.notifications, public.app_settings from anon, authenticated;
 revoke insert, delete on public.users from anon, authenticated;
+revoke update on public.available_times from anon, authenticated;  -- is_booked changes only through book_session
 revoke all on all tables in schema public from anon;
 
 -- Internal functions are not callable from the app.
@@ -499,6 +580,7 @@ revoke execute on function public.end_session(uuid) from public, anon;
 revoke execute on function public.cancel_session(uuid) from public, anon;
 revoke execute on function public.record_payment(uuid, numeric, date, text) from public, anon;
 revoke execute on function public.run_scheduled_jobs() from public, anon;
+revoke execute on function public.booked_time(uuid, timestamptz) from public, anon, authenticated;
 
 -- =====================================================================
 -- 7. DEMO DATA AND TEST ACCOUNTS
@@ -556,6 +638,8 @@ declare
   v_sara_pkg uuid;
   v_omar_pkg uuid;
   v_session uuid;
+  v_slot uuid;
+  v_ts timestamptz;
 begin
   -- Test accounts (one per role) + one extra client for the demo.
   perform public.create_demo_user(v_manager,   'manager@fitpro-demo.com',   'Manager#2026',   'Lina Haddad', '0790000001', 'Manager');
@@ -573,32 +657,32 @@ begin
   -- Sara: package of 8 sessions, 5 remaining (3 already used).
   insert into public.packages (client_id, total_sessions, remaining_sessions, purchase_date, active)
   values (v_sara, 8, 5, v_today - 20, true) returning id into v_sara_pkg;
-  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, package_id)
-  select v_sara, v_ahmad, ((v_today - d) + time '17:00') at time zone 'Asia/Amman',
-         'Client', ((v_today - d - 3) + time '10:00') at time zone 'Asia/Amman', 'Ended', v_sara_pkg
-  from unnest(array[15, 10, 5]) as d;
+  -- (past sessions get an already-booked time through booked_time)
+  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, package_id, time_id)
+  select v_sara, v_ahmad, ts, 'Client', ts - interval '3 days', 'Ended', v_sara_pkg, public.booked_time(v_ahmad, ts)
+  from (select ((v_today - d) + time '17:00') at time zone 'Asia/Amman' as ts
+        from unnest(array[15, 10, 5]) as d) x;
 
   -- Omar: an EXPIRED package (FR-15), so he has no usable package.
   insert into public.packages (client_id, total_sessions, remaining_sessions, purchase_date, active)
   values (v_omar, 4, 1, (v_today - interval '3 months')::date, false) returning id into v_omar_pkg;
   -- Omar: an ended session that was paid in cash...
-  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status)
-  values (v_omar, v_ahmad, ((v_today - 9) + time '18:00') at time zone 'Asia/Amman',
-          'Secretary', ((v_today - 11) + time '12:00') at time zone 'Asia/Amman', 'Ended')
+  v_ts := ((v_today - 9) + time '18:00') at time zone 'Asia/Amman';
+  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
+  values (v_omar, v_ahmad, v_ts, 'Secretary', v_ts - interval '2 days', 'Ended', public.booked_time(v_ahmad, v_ts))
   returning id into v_session;
-  insert into public.payments (session_id, client_id, amount, date, method, paid)
-  values (v_session, v_omar, 20, v_today - 9, 'Cash', true);
+  insert into public.payments (session_id, amount, date, method, paid)
+  values (v_session, 20, v_today - 9, 'Cash', true);
   -- ...and one ended session with NO payment recorded (shows FR-08).
-  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status)
-  values (v_omar, v_ahmad, ((v_today - 3) + time '18:00') at time zone 'Asia/Amman',
-          'Client', ((v_today - 5) + time '12:00') at time zone 'Asia/Amman', 'Ended');
+  v_ts := ((v_today - 3) + time '18:00') at time zone 'Asia/Amman';
+  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
+  values (v_omar, v_ahmad, v_ts, 'Client', v_ts - interval '2 days', 'Ended', public.booked_time(v_ahmad, v_ts));
 
   -- A Booked session for Ahmad that started earlier today, so "End session"
   -- and "Record payment" can be tested right away.
-  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status)
-  values (v_sara, v_ahmad,
-          greatest(date_trunc('minute', now()) - interval '1 hour', v_today::timestamp at time zone 'Asia/Amman'),
-          'Client', now() - interval '2 days', 'Booked');
+  v_ts := greatest(date_trunc('minute', now()) - interval '1 hour', v_today::timestamp at time zone 'Asia/Amman');
+  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
+  values (v_sara, v_ahmad, v_ts, 'Client', now() - interval '2 days', 'Booked', public.booked_time(v_ahmad, v_ts));
 
   -- Ahmad's available times on the next Sunday: 4, 5 and 6 PM.
   insert into public.available_times (trainer_id, date, start_time, end_time) values
@@ -606,12 +690,14 @@ begin
     (v_ahmad, v_sunday, '17:00', '18:00'),
     (v_ahmad, v_sunday, '18:00', '19:00');
 
-  -- Sara booked Ahmad at 5 PM: 5 PM is removed from available times (FR-03).
-  delete from public.available_times
-  where trainer_id = v_ahmad and date = v_sunday and start_time = '17:00';
-  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status)
+  -- Sara booked Ahmad at 5 PM: 5 PM is marked is_booked = true (FR-03),
+  -- so only 4 PM and 6 PM are shown to clients.
+  update public.available_times set is_booked = true
+  where trainer_id = v_ahmad and date = v_sunday and start_time = '17:00'
+  returning id into v_slot;
+  insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
   values (v_sara, v_ahmad, (v_sunday + time '17:00') at time zone 'Asia/Amman',
-          'Client', now() - interval '2 days', 'Booked');
+          'Client', now() - interval '2 days', 'Booked', v_slot);
 
   perform public.run_scheduled_jobs();
 end $$;

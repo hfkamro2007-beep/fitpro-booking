@@ -44,8 +44,22 @@ select pg_temp.ok((select role from users where email = 'newclient@x.com') = 'Cl
 update users set role = 'Trainer' where email = 'trainer2@x.com';
 
 -- the second trainer gets a session with the new client (not Ahmad's client)
-insert into sessions (client_id, trainer_id, date_time, booked_by, status)
-values ('10000000-0000-4000-a000-000000000002', '10000000-0000-4000-a000-000000000003', now() + interval '3 days', 'Client', 'Booked');
+insert into sessions (client_id, trainer_id, date_time, booked_by, status, time_id)
+values ('10000000-0000-4000-a000-000000000002', '10000000-0000-4000-a000-000000000003', date_trunc('minute', now()) + interval '3 days', 'Client', 'Booked',
+        booked_time('10000000-0000-4000-a000-000000000003', date_trunc('minute', now()) + interval '3 days'));
+-- and a payment on that session (not Ahmad's)
+insert into payments (session_id, amount, date, method, paid)
+select id, 25, amman_today(), 'Cash', true from sessions where trainer_id = '10000000-0000-4000-a000-000000000003';
+
+-- ---------- ERD: sessions.time_id is required and unique; payments has no client_id ----------
+select pg_temp.fails($$insert into sessions (client_id, trainer_id, date_time, booked_by) values ('00000000-0000-4000-a000-000000000004', '00000000-0000-4000-a000-000000000003', now() + interval '6 days', 'Client')$$,
+  'time_id', 'every session must point to a time (time_id NOT NULL)');
+select pg_temp.fails($$insert into sessions (client_id, trainer_id, date_time, booked_by, time_id) select '00000000-0000-4000-a000-000000000005', trainer_id, date_time + interval '1 day', 'Client', time_id from sessions limit 1$$,
+  'sessions_time_id_key', 'one time can be booked only once (time_id UNIQUE)');
+select pg_temp.ok(not exists (select 1 from information_schema.columns where table_name = 'payments' and column_name = 'client_id'), 'payments has no client_id column');
+select pg_temp.fails($$insert into payments (session_id, amount, date, method, paid) select session_id, 5, amman_today(), 'Cash', true from payments limit 1$$,
+  'payments_session_id_key', 'a session has at most one payment (session_id UNIQUE)');
+select pg_temp.ok((select count(*) from sessions where time_id is null) = 0, 'all sample sessions have a time_id');
 insert into packages (client_id, total_sessions, remaining_sessions, purchase_date)
 values ('10000000-0000-4000-a000-000000000002', 4, 4, amman_today());
 
@@ -79,15 +93,19 @@ select pg_temp.ok((select role from users where id = :sara) = 'Client', 'client 
 
 -- ---------- FR-01/02/03: booking ----------
 select pg_temp.login(:sara);
-select pg_temp.ok((select count(*) from available_times where trainer_id = :ahmad) = 2, 'FR-01 Sunday shows 4 PM and 6 PM only (5 PM booked)');
-select pg_temp.ok((select status from book_session((select id from available_times where start_time = '16:00'))) = 'Booked', 'FR-02 Sara books 4 PM');
-select pg_temp.ok(not exists (select 1 from available_times where start_time = '16:00'), 'FR-03 4 PM removed from available times');
-select pg_temp.fails($$select book_session('7e7e3379-0000-4000-a000-000000000000')$$, 'NOT_AVAILABLE', 'booking a time that is gone -> This time is not available');
+select pg_temp.ok((select count(*) from available_times where trainer_id = :ahmad and not is_booked) = 2, 'FR-01 Sunday shows 4 PM and 6 PM only (5 PM is_booked)');
+select pg_temp.ok((select is_booked from available_times where trainer_id = :ahmad and date > amman_today() and start_time = '17:00'), 'sample: 5 PM kept with is_booked = true');
+select id as slot4 from available_times where trainer_id = :ahmad and start_time = '16:00' and not is_booked \gset
+select pg_temp.ok((select status from book_session(:'slot4')) = 'Booked', 'FR-02 Sara books 4 PM');
+select pg_temp.ok((select is_booked from available_times where id = :'slot4'), 'FR-03 4 PM is now is_booked = true (row kept, not deleted)');
+select pg_temp.ok((select time_id from sessions where status = 'Booked' and booked_at > now() - interval '1 minute') = :'slot4', 'the new session points to that time (time_id)');
+select pg_temp.fails(format('select book_session(%L)', :'slot4'), 'NOT_AVAILABLE', 'booking an already booked time -> This time is not available');
+select pg_temp.fails($$select book_session('7e7e3379-0000-4000-a000-000000000000')$$, 'NOT_AVAILABLE', 'booking a time that does not exist -> This time is not available');
 reset role;
 
 -- ---------- FR-12: secretary books for a client ----------
 select pg_temp.login(:secretary);
-select pg_temp.ok((select booked_by from book_session((select id from available_times where start_time = '18:00'), :omar)) = 'Secretary', 'FR-12 secretary books 6 PM for Omar');
+select pg_temp.ok((select booked_by from book_session((select id from available_times where start_time = '18:00' and not is_booked), :omar)) = 'Secretary', 'FR-12 secretary books 6 PM for Omar');
 select pg_temp.fails($$select book_session(gen_random_uuid(), '00000000-0000-4000-a000-000000000003')$$, 'CLIENT_REQUIRED', 'secretary must choose a Client');
 reset role;
 select pg_temp.login(:ahmad);
@@ -99,7 +117,11 @@ select pg_temp.fails($$insert into available_times (trainer_id, date, start_time
 select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values (auth.uid(), amman_today() - 1, '10:00', '11:00')$$, 'TIME_IN_PAST', 'FR-04 past time refused');
 select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values ('10000000-0000-4000-a000-000000000003', amman_today() + 3, '12:00', '13:00')$$, 'row-level security', 'trainer cannot add times for another trainer');
 delete from available_times where date = amman_today() + 3 and start_time = '10:00';
-select pg_temp.ok(not exists (select 1 from available_times where date = amman_today() + 3), 'FR-04 trainer removes a time');
+select pg_temp.ok(not exists (select 1 from available_times where trainer_id = :ahmad and date = amman_today() + 3), 'FR-04 trainer removes a time');
+select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time, is_booked) values (auth.uid(), amman_today() + 4, '10:00', '11:00', true)$$, 'row-level security', 'trainer cannot add a time as already booked');
+delete from available_times where id = :'slot4';
+select pg_temp.ok(exists (select 1 from available_times where id = :'slot4'), 'trainer cannot remove a booked time');
+select pg_temp.fails(format('update available_times set is_booked = false where id = %L', :'slot4'), 'permission denied', 'nobody can set is_booked by hand');
 
 -- ---------- FSM: Booked -> Ended (FR-06), final states ----------
 select pg_temp.fails($$select end_session((select id from sessions where status = 'Booked' and date_time > now() order by date_time limit 1))$$, 'NOT_STARTED', 'cannot end before start time');
@@ -118,6 +140,7 @@ select pg_temp.ok((select paid from record_payment(
   20, amman_today(), 'CliQ')), 'FR-07 trainer records a CliQ payment');
 select pg_temp.fails($$select record_payment((select id from sessions where status = 'Booked' limit 1), 20, null, 'Cash')$$, 'NOT_ENDED', 'cannot pay a session that has not ended');
 select pg_temp.fails($$select record_payment((select id from sessions where status = 'Ended' limit 1), 20, null, 'Visa')$$, 'BAD_METHOD', 'method must be Cash or CliQ');
+select pg_temp.fails($$select record_payment((select session_id from payments where paid limit 1), 20, null, 'Cash')$$, 'ALREADY_PAID', 'cannot record a second payment for a session');
 reset role;
 
 -- ---------- FR-13 / FR-09: cancel with 24 h or more ----------
@@ -129,6 +152,12 @@ select pg_temp.fails($$select cancel_session((select id from sessions where stat
 reset role;
 select pg_temp.login(:ahmad);
 select pg_temp.ok((select count(*) from notifications where type = 'Cancellation') = 1, 'FR-09 trainer notified of cancellation');
+select pg_temp.ok((select is_booked from available_times where id = :'slot4'), 'cancelling does not free the time (still is_booked = true)');
+select pg_temp.ok((select count(*) from available_times where trainer_id = :ahmad and not is_booked and date = (select date from available_times where id = :'slot4') and start_time = '16:00') = 0, 'cancelled 4 PM is not shown to clients');
+insert into available_times (trainer_id, date, start_time, end_time)
+select :ahmad, date, '16:00', '17:00' from available_times where id = :'slot4';
+select pg_temp.ok((select count(*) from available_times where trainer_id = :ahmad and not is_booked and date = (select date from available_times where id = :'slot4') and start_time = '16:00') = 1, 'FR-04 trainer may add a NEW 4 PM time after the cancellation');
+select pg_temp.fails(format('insert into available_times (trainer_id, date, start_time, end_time) select trainer_id, date, %L, %L from available_times where id = %L', '17:30', '18:00', :'slot4'), 'TIME_OVERLAP', 'cannot add a time over the still-booked 5 PM session');
 -- trainer adds a slot 3 hours from now for the late-cancel tests
 insert into available_times (trainer_id, date, start_time, end_time)
 select :ahmad, (t)::date, (t)::time, (t + interval '1 hour')::time
@@ -138,11 +167,22 @@ reset role;
 
 -- ---------- FR-14: late cancel without package -> unpaid payment ----------
 select pg_temp.login(:secretary);
-select book_session((select id from available_times where trainer_id = :ahmad and date >= amman_today() order by date, start_time limit 1), :omar);
+select book_session((select id from available_times where trainer_id = :ahmad and not is_booked and date >= amman_today() order by date, start_time limit 1), :omar);
 reset role;
 select pg_temp.login(:omar);
 select pg_temp.ok((cancel_session((select id from sessions where status = 'Booked' and date_time < now() + interval '24 hours' limit 1))->>'status') = 'Late Cancelled', 'FR-14 cancel < 24h -> Late Cancelled');
 select pg_temp.ok(exists (select 1 from payments where paid = false and amount = 20 and method is null), 'FR-14 no package -> unpaid 20 JOD payment');
+-- payments are linked to the client only through the session
+select pg_temp.ok((select count(*) from payments) = 3, 'client sees his own payments through his sessions (2 paid + 1 unpaid)');
+select pg_temp.ok(not exists (select 1 from payments where amount = 25), 'client does not see another client''s payment');
+reset role;
+select pg_temp.login(:ahmad);
+select pg_temp.ok(not exists (select 1 from payments where amount = 25), 'NFR-02 trainer does not see payments of another trainer''s session');
+select pg_temp.ok((select count(*) from payments) = 3, 'trainer sees the payments of his own sessions');
+reset role;
+select pg_temp.login(:manager);
+select pg_temp.ok((select count(*) from payments) = 4, 'manager sees all payments');
+select pg_temp.ok((select c.full_name from payments p join sessions s on s.id = p.session_id join users c on c.id = s.client_id where p.amount = 25) = 'New Client', 'manager finds the client through the session');
 reset role;
 
 -- ---------- FR-14 with package: Sara late-cancels -> package - 1 ----------
@@ -152,7 +192,7 @@ select :ahmad, (t)::date, (t)::time, (t + interval '30 minutes')::time
 from (select date_trunc('hour', now() at time zone 'Asia/Amman') + interval '2 hours' as t) x;
 reset role;
 select pg_temp.login(:sara);
-select book_session((select id from available_times where trainer_id = :ahmad and date >= amman_today() order by date, start_time limit 1));
+select book_session((select id from available_times where trainer_id = :ahmad and not is_booked and date >= amman_today() order by date, start_time limit 1));
 reset role;
 select public.run_scheduled_jobs();
 select pg_temp.ok(not exists (select 1 from notifications where type = 'Reminder 24h' and session_id = (select id from sessions where status='Booked' and client_id = :sara order by booked_at desc limit 1)),
@@ -163,10 +203,11 @@ select pg_temp.ok((select remaining_sessions from packages) = 3, 'FR-14 with pac
 reset role;
 
 -- ---------- FR-10 / FR-11 reminders ----------
-insert into sessions (client_id, trainer_id, date_time, booked_by, booked_at, status) values
-  (:sara, :ahmad, date_trunc('minute', now()) + interval '30 minutes', 'Client', now() - interval '3 days', 'Booked'),
-  (:sara, :ahmad, date_trunc('minute', now()) + interval '20 hours',   'Client', now() - interval '3 days', 'Booked'),
-  (:sara, :ahmad, date_trunc('minute', now()) + interval '22 hours',   'Client', now() - interval '1 hour', 'Booked');
+insert into sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
+select :sara, :ahmad, ts, 'Client', b, 'Booked', booked_time(:ahmad, ts)
+from (values (date_trunc('minute', now()) + interval '30 minutes', now() - interval '3 days'),
+             (date_trunc('minute', now()) + interval '20 hours',   now() - interval '3 days'),
+             (date_trunc('minute', now()) + interval '22 hours',   now() - interval '1 hour')) v(ts, b);
 select public.run_scheduled_jobs();
 select public.run_scheduled_jobs();  -- running twice must not duplicate
 select pg_temp.ok((select count(*) from notifications where type = 'Reminder 1h' and user_id = :sara) = 1, 'FR-10 one 1-hour reminder');

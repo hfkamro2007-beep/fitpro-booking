@@ -1,4 +1,6 @@
 // Payments list (FR-07 payments recorded by trainers, FR-14 unpaid late cancellations).
+// A payment has no client column: the client is found through its session
+// (payments.session_id -> sessions.client_id).
 import { useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase.js'
 import { useLang } from '../../lib/i18n.jsx'
@@ -11,7 +13,7 @@ export default function Payments() {
 
   useEffect(() => {
     supabase.from('payments')
-      .select('*, client:users!payments_client_id_fkey(full_name), session:sessions(date_time, status)')
+      .select('*, session:sessions(date_time, status, client:users!sessions_client_id_fkey(full_name))')
       .order('date', { ascending: false })
       .then(({ data }) => setRows(data || []))
   }, [])
@@ -30,7 +32,7 @@ export default function Payments() {
           {rows.map((p) => (
             <Card key={p.id}>
               <div className="row-between">
-                <strong>{p.client?.full_name}</strong>
+                <strong>{p.session?.client?.full_name}</strong>
                 <strong>{jod(p.amount, lang)}</strong>
               </div>
               <div className="row-between">

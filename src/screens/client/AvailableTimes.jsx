@@ -1,6 +1,7 @@
 // Booking flow steps 5-7: show available times (FR-01), choose one, Book.
 // The database checks again that the time is still free (step 6) and
-// removes it from available times (FR-03) in the same safe step.
+// marks it is_booked = true (FR-03) in the same safe step.
+// Only times with is_booked = false are listed.
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase.js'
@@ -34,7 +35,7 @@ export default function AvailableTimes() {
 
   const load = useCallback(async () => {
     const { data } = await supabase.from('available_times').select('*')
-      .eq('trainer_id', trainerId).eq('date', date).order('start_time')
+      .eq('trainer_id', trainerId).eq('date', date).eq('is_booked', false).order('start_time')
     const now = new Date()
     setTimes((data || []).filter((a) => slotStart(a.date, a.start_time) > now))
   }, [trainerId, date])
