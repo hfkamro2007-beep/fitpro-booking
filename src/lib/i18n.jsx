@@ -78,6 +78,13 @@ const en = {
   'home.noNext': 'No upcoming sessions',
   'home.bookNow': 'Book a session',
 
+  'buy.title': 'Buy a package',
+  'buy.option4': '4 sessions - 45 JOD',
+  'buy.option8': '8 sessions - 85 JOD',
+  'buy.confirm': 'Buy the {n}-session package?',
+  'buy.yes': 'Yes',
+  'buy.no': 'No',
+
   'book.chooseTitle': 'Choose trainer and day',
   'book.chooseTrainer': 'Choose the trainer',
   'book.chooseDay': 'Choose the day',
@@ -119,6 +126,7 @@ const en = {
 
   'trainer.today': "Today's sessions",
   'trainer.noToday': 'No sessions today',
+  'trainer.pastNotEnded': 'Past sessions not ended yet',
 
   'times.list': 'Available times on this day',
   'times.remove': 'Remove',
@@ -186,7 +194,13 @@ const en = {
   'err.ALREADY_PAID': 'A payment is already recorded for this session.',
   'err.LOGIN': 'Wrong email or password.',
   'err.EXISTS': 'An account with this email already exists.',
-  'err.PASSWORD': 'The password must have at least 6 characters.',
+  'err.INVALID_EMAIL': 'Please enter a valid email, for example name@example.com',
+  'err.INVALID_PHONE': 'Enter a Jordanian mobile number, for example 0791234567',
+  'err.INVALID_NAME': 'Enter your full name: at least 2 letters, using only Arabic or English letters and spaces.',
+  'err.INVALID_PASSWORD': 'The password must have at least 8 characters, with at least one letter and one number.',
+  'err.SIGNUP_REJECTED': 'Sign up was refused. Please check every field and tick the consent box.',
+  'err.HAS_PACKAGE': 'You already have a package with sessions left.',
+  'err.BAD_PACKAGE': 'Choose the 4-session or the 8-session package.',
   'err.GENERIC': 'Something went wrong. Please try again.',
 }
 
@@ -264,6 +278,13 @@ const ar = {
   'home.noNext': 'لا توجد جلسات قادمة',
   'home.bookNow': 'احجز جلسة',
 
+  'buy.title': 'شراء باقة',
+  'buy.option4': '4 جلسات - 45 د.أ',
+  'buy.option8': '8 جلسات - 85 د.أ',
+  'buy.confirm': 'شراء باقة الـ {n} جلسات؟',
+  'buy.yes': 'نعم',
+  'buy.no': 'لا',
+
   'book.chooseTitle': 'اختر المدرب واليوم',
   'book.chooseTrainer': 'اختر المدرب',
   'book.chooseDay': 'اختر اليوم',
@@ -305,6 +326,7 @@ const ar = {
 
   'trainer.today': 'جلسات اليوم',
   'trainer.noToday': 'لا توجد جلسات اليوم',
+  'trainer.pastNotEnded': 'جلسات سابقة لم تُنهَ بعد',
 
   'times.list': 'الأوقات المتاحة في هذا اليوم',
   'times.remove': 'حذف',
@@ -372,7 +394,13 @@ const ar = {
   'err.ALREADY_PAID': 'يوجد دفع مسجل لهذه الجلسة.',
   'err.LOGIN': 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
   'err.EXISTS': 'يوجد حساب بهذا البريد الإلكتروني.',
-  'err.PASSWORD': 'يجب أن تتكون كلمة المرور من 6 أحرف على الأقل.',
+  'err.INVALID_EMAIL': 'يرجى إدخال بريد إلكتروني صحيح، مثل name@example.com',
+  'err.INVALID_PHONE': 'أدخل رقم هاتف أردني، مثل 0791234567',
+  'err.INVALID_NAME': 'أدخل اسمك الكامل: حرفان على الأقل، بأحرف عربية أو إنجليزية ومسافات فقط.',
+  'err.INVALID_PASSWORD': 'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل، وأن تحتوي على حرف واحد ورقم واحد على الأقل.',
+  'err.SIGNUP_REJECTED': 'تم رفض إنشاء الحساب. يرجى التحقق من جميع الحقول ووضع علامة على مربع الموافقة.',
+  'err.HAS_PACKAGE': 'لديك باقة فيها جلسات متبقية.',
+  'err.BAD_PACKAGE': 'اختر باقة الـ 4 جلسات أو باقة الـ 8 جلسات.',
   'err.GENERIC': 'حدث خطأ. يرجى المحاولة مرة أخرى.',
 }
 
@@ -382,6 +410,7 @@ const ERROR_CODES = [
   'NOT_AVAILABLE', 'CONSENT_REQUIRED', 'NOT_ALLOWED', 'FINAL_STATE', 'NOT_STARTED',
   'ALREADY_STARTED', 'TIME_IN_PAST', 'TIME_OVERLAP', 'TIME_ALREADY_BOOKED',
   'CLIENT_REQUIRED', 'NOT_ENDED', 'BAD_METHOD', 'BAD_AMOUNT', 'ALREADY_PAID',
+  'INVALID_EMAIL', 'INVALID_PHONE', 'INVALID_NAME', 'HAS_PACKAGE', 'BAD_PACKAGE',
 ]
 
 const LangContext = createContext(null)
@@ -415,12 +444,18 @@ export function LanguageProvider({ children }) {
   // Turns a database / login error into a readable message.
   function errMsg(error) {
     const m = error?.message || ''
+    const authCode = error?.code || ''
     const code = ERROR_CODES.find((c) => m.includes(c))
     if (code) return t(`err.${code}`)
     if (/invalid login credentials/i.test(m)) return t('err.LOGIN')
     if (/already registered|already exists/i.test(m)) return t('err.EXISTS')
-    if (/password/i.test(m)) return t('err.PASSWORD')
-    if (/database error saving new user/i.test(m)) return t('err.CONSENT_REQUIRED')
+    // Supabase Auth "invalid email" errors
+    if (authCode === 'email_address_invalid' || /validate email|invalid format|email address .* is invalid|invalid email/i.test(m)) {
+      return t('err.INVALID_EMAIL')
+    }
+    if (authCode === 'weak_password' || /password/i.test(m)) return t('err.INVALID_PASSWORD')
+    // the database refused the sign up (consent or a field rule)
+    if (/database error saving new user/i.test(m)) return t('err.SIGNUP_REJECTED')
     if (/row-level security|permission denied/i.test(m)) return t('err.NOT_ALLOWED')
     return `${t('err.GENERIC')} (${m})`
   }

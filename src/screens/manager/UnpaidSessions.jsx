@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase.js'
 import { useLang } from '../../lib/i18n.jsx'
-import { fmtDateTime } from '../../lib/format.js'
+import { asList, fmtDateTime } from '../../lib/format.js'
 import { Card, Empty, Loading, Screen } from '../../components/ui.jsx'
 
 export async function unpaidSessions() {
@@ -11,7 +11,7 @@ export async function unpaidSessions() {
     .select('id, date_time, package_id, payments(id), client:users!sessions_client_id_fkey(full_name, phone), trainer:users!sessions_trainer_id_fkey(full_name)')
     .eq('status', 'Ended').is('package_id', null)
     .order('date_time', { ascending: false })
-  return (data || []).filter((s) => s.payments.length === 0)
+  return (data || []).filter((s) => asList(s.payments).length === 0) // payment is one object or null
 }
 
 export default function UnpaidSessions() {

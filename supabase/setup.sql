@@ -25,14 +25,17 @@ create extension if not exists pgcrypto with schema extensions;
 -- 1. TABLES
 -- =====================================================================
 
--- Demo setting: the price of one session in JOD (used by FR-14 when a
--- client without a package cancels late). 20 JOD is an ASSUMPTION for the
--- demo, not from the SRS. To change it: Table Editor -> app_settings.
+-- The price of one session in JOD (used by FR-14 when a client without a
+-- package cancels late, and as the default amount in Record payment).
+-- 12 JOD comes from the manager interview (Lab 03).
+-- To change it: Table Editor -> app_settings (re-running this file sets it back to 12).
 create table if not exists public.app_settings (
   id int primary key default 1 check (id = 1),
-  session_price_jod numeric(10,2) not null default 20 check (session_price_jod >= 0)
+  session_price_jod numeric(10,2) not null default 12 check (session_price_jod >= 0)
 );
-insert into public.app_settings (id) values (1) on conflict (id) do nothing;
+alter table public.app_settings alter column session_price_jod set default 12;
+insert into public.app_settings (id, session_price_jod) values (1, 12)
+on conflict (id) do update set session_price_jod = 12;
 
 -- DFD store: Users
 create table if not exists public.users (
@@ -180,23 +183,73 @@ $$;
 -- =====================================================================
 -- 3. SIGN UP: creates a row in users. NFR-03: refused without consent.
 --    Every new account is a Client; only the Manager changes roles.
+--    Input rules (the same rules are checked on the Sign up screen):
+--      email     name@domain.tld: one @, a dot in the domain, no spaces
+--      phone     Jordanian mobile: 10 digits starting with 077, 078 or 079
+--      full name at least 2 letters; Arabic or English letters and spaces only
+--    (The password rule is checked by Supabase Auth, see README Step 3:
+--     the database only ever receives the password already encrypted.)
 -- =====================================================================
+create or replace function public.valid_email(p text) returns boolean
+language sql immutable as $$
+  select coalesce(p ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]{2,}$', false)
+$$;
+
+create or replace function public.valid_phone(p text) returns boolean
+language sql immutable as $$
+  select coalesce(p ~ '^07[789][0-9]{7}$', false)
+$$;
+
+create or replace function public.valid_full_name(p text) returns boolean
+language sql immutable as $$
+  select coalesce(p ~ '^[A-Za-z\u0621-\u063A\u0641-\u064A ]+$'
+                  and length(replace(p, ' ', '')) >= 2, false)
+$$;
+
+-- Raises the error code of the first invalid field.
+create or replace function public.check_user_fields(p_full_name text, p_email text, p_phone text)
+returns void language plpgsql immutable as $$
+begin
+  if not public.valid_full_name(p_full_name) then raise exception 'INVALID_NAME'; end if;
+  if not public.valid_email(p_email) then raise exception 'INVALID_EMAIL'; end if;
+  if not public.valid_phone(p_phone) then raise exception 'INVALID_PHONE'; end if;
+end $$;
+
 create or replace function public.handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare
+  v_name  text := trim(new.raw_user_meta_data ->> 'full_name');
+  v_phone text := trim(new.raw_user_meta_data ->> 'phone');
 begin
   if coalesce((new.raw_user_meta_data ->> 'data_consent')::boolean, false) is not true then
     raise exception 'CONSENT_REQUIRED';   -- NFR-03
   end if;
+  perform public.check_user_fields(v_name, new.email, v_phone);
   insert into public.users (id, full_name, email, phone, role, data_consent)
-  values (new.id,
-          coalesce(nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''), new.email),
-          new.email,
-          nullif(trim(new.raw_user_meta_data ->> 'phone'), ''),
-          'Client',
-          true)
+  values (new.id, v_name, new.email, v_phone, 'Client', true)
   on conflict (id) do nothing;
   return new;
 end $$;
+
+-- The same rules whenever a user's name, email or phone is saved later.
+-- (Rows made before these rules existed are only checked when one of
+-- those three fields changes, so changing a role always works.)
+create or replace function public.check_users_row() returns trigger
+language plpgsql as $$
+begin
+  if tg_op = 'INSERT'
+     or new.full_name is distinct from old.full_name
+     or new.email is distinct from old.email
+     or new.phone is distinct from old.phone then
+    perform public.check_user_fields(new.full_name, new.email, new.phone);
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists users_check_fields on public.users;
+create trigger users_check_fields
+  before insert or update on public.users
+  for each row execute function public.check_users_row();
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
@@ -211,8 +264,8 @@ create trigger on_auth_user_created
 
 -- FR-04: a trainer may only add future, non-overlapping times.
 -- A time whose session was Cancelled / Late Cancelled stays is_booked = true
--- (cancelling does not free it), but it no longer blocks the trainer from
--- adding a NEW time at that hour.
+-- and stays linked to that session (time_id is unique), so it does not block
+-- a NEW free time at the same hour (made by cancel_session or the trainer).
 create or replace function public.check_available_time() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
@@ -341,6 +394,9 @@ end $$;
 --   less than 24 hours    -> Late Cancelled (FR-14): package - 1, or an
 --                            unpaid payment with the session price.
 --   FR-09: the trainer gets a notification in both cases.
+--   The time becomes bookable again: the old time row stays linked to the
+--   cancelled session, and a NEW free row with the same trainer, date,
+--   start and end is added (one time <-> at most one session).
 create or replace function public.cancel_session(p_session_id uuid)
 returns json
 language plpgsql security definer set search_path = public as $$
@@ -348,6 +404,7 @@ declare
   v_s public.sessions;
   v_pkg uuid;
   v_status text;
+  v_old public.available_times;
 begin
   select * into v_s from public.sessions where id = p_session_id for update;
   if not found or v_s.client_id <> auth.uid() then
@@ -374,6 +431,15 @@ begin
   end if;
 
   update public.sessions set status = v_status, package_id = v_pkg where id = p_session_id;
+
+  -- Offer the same time again (the start is still in the future: checked above).
+  select * into v_old from public.available_times where id = v_s.time_id;
+  begin
+    insert into public.available_times (trainer_id, date, start_time, end_time, is_booked)
+    values (v_old.trainer_id, v_old.date, v_old.start_time, v_old.end_time, false);
+  exception when raise_exception then
+    null;   -- the trainer already offers an overlapping time: nothing to add
+  end;
 
   insert into public.notifications (user_id, session_id, type)                -- FR-09
   values (v_s.trainer_id, v_s.id, 'Cancellation')
@@ -412,6 +478,32 @@ begin
   values (v_s.id, p_amount, coalesce(p_date, public.amman_today()), p_method, true)
   returning * into v_p;
   return v_p;
+end $$;
+
+-- The client buys a package (supports FR-05, FR-06, FR-14, FR-15).
+-- Only a Client, only 4 or 8 sessions, only when he has no usable package.
+-- No payment is recorded for the purchase.
+create or replace function public.buy_package(p_total int)
+returns public.packages
+language plpgsql security definer set search_path = public as $$
+declare
+  v_pkg public.packages;
+begin
+  if public.my_role() is distinct from 'Client' then
+    raise exception 'NOT_ALLOWED';
+  end if;
+  if p_total is null or p_total not in (4, 8) then
+    raise exception 'BAD_PACKAGE';
+  end if;
+  -- one purchase at a time for this client (two quick taps cannot buy twice)
+  perform 1 from public.users where id = auth.uid() for update;
+  if public.usable_package(auth.uid()) is not null then
+    raise exception 'HAS_PACKAGE';
+  end if;
+  insert into public.packages (client_id, total_sessions, remaining_sessions, purchase_date, active)
+  values (auth.uid(), p_total, p_total, public.amman_today(), true)   -- expiry_date = purchase + 2 months (FR-15)
+  returning * into v_pkg;
+  return v_pkg;
 end $$;
 
 -- Creates an already-booked available time for a session start and returns
@@ -579,6 +671,8 @@ revoke execute on function public.book_session(uuid, uuid) from public, anon;
 revoke execute on function public.end_session(uuid) from public, anon;
 revoke execute on function public.cancel_session(uuid) from public, anon;
 revoke execute on function public.record_payment(uuid, numeric, date, text) from public, anon;
+revoke execute on function public.buy_package(int) from public, anon;
+revoke execute on function public.check_users_row() from public, anon, authenticated;
 revoke execute on function public.run_scheduled_jobs() from public, anon;
 revoke execute on function public.booked_time(uuid, timestamptz) from public, anon, authenticated;
 
@@ -632,6 +726,8 @@ declare
   v_ahmad     uuid := '00000000-0000-4000-a000-000000000003';
   v_sara      uuid := '00000000-0000-4000-a000-000000000004';
   v_omar      uuid := '00000000-0000-4000-a000-000000000005';
+  v_mohammad  uuid := '00000000-0000-4000-a000-000000000006';
+  v_khaled    uuid := '00000000-0000-4000-a000-000000000007';
   v_today  date := public.amman_today();
   -- the NEXT Sunday (if today is Sunday, the Sunday of next week)
   v_sunday date := v_today + (7 - extract(dow from v_today)::int);
@@ -647,12 +743,14 @@ begin
   perform public.create_demo_user(v_ahmad,     'ahmad@fitpro-demo.com',     'Trainer#2026',   'Ahmad',       '0790000003', 'Trainer');
   perform public.create_demo_user(v_sara,      'sara@fitpro-demo.com',      'Client#2026',    'Sara',        '0790000004', 'Client');
   perform public.create_demo_user(v_omar,      'omar@fitpro-demo.com',      'Client#2026',    'Omar Saleh',  '0790000005', 'Client');
+  perform public.create_demo_user(v_mohammad,  'mohammad@fitpro-demo.com',  'Trainer#2026',   'Mohammad Ali', '0790000006', 'Trainer');
+  perform public.create_demo_user(v_khaled,    'khaled@fitpro-demo.com',    'Trainer#2026',   'Khaled Hasan', '0790000007', 'Trainer');
 
   -- Remove the old demo data (only rows linked to the demo accounts).
-  delete from public.notifications where user_id in (v_ahmad, v_sara, v_omar);
-  delete from public.sessions where trainer_id = v_ahmad or client_id in (v_sara, v_omar);
+  delete from public.notifications where user_id in (v_ahmad, v_mohammad, v_khaled, v_sara, v_omar);
+  delete from public.sessions where trainer_id in (v_ahmad, v_mohammad, v_khaled) or client_id in (v_sara, v_omar);
   delete from public.packages where client_id in (v_sara, v_omar);
-  delete from public.available_times where trainer_id = v_ahmad;
+  delete from public.available_times where trainer_id in (v_ahmad, v_mohammad, v_khaled);
 
   -- Sara: package of 8 sessions, 5 remaining (3 already used).
   insert into public.packages (client_id, total_sessions, remaining_sessions, purchase_date, active)
@@ -672,7 +770,7 @@ begin
   values (v_omar, v_ahmad, v_ts, 'Secretary', v_ts - interval '2 days', 'Ended', public.booked_time(v_ahmad, v_ts))
   returning id into v_session;
   insert into public.payments (session_id, amount, date, method, paid)
-  values (v_session, 20, v_today - 9, 'Cash', true);
+  values (v_session, 12, v_today - 9, 'Cash', true);
   -- ...and one ended session with NO payment recorded (shows FR-08).
   v_ts := ((v_today - 3) + time '18:00') at time zone 'Asia/Amman';
   insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
@@ -698,6 +796,16 @@ begin
   insert into public.sessions (client_id, trainer_id, date_time, booked_by, booked_at, status, time_id)
   values (v_sara, v_ahmad, (v_sunday + time '17:00') at time zone 'Asia/Amman',
           'Client', now() - interval '2 days', 'Booked', v_slot);
+
+  -- Two more trainers with free times on the next days, so the client
+  -- sees 3 trainers on the booking screen.
+  insert into public.available_times (trainer_id, date, start_time, end_time) values
+    (v_mohammad, v_today + 1, '09:00', '10:00'),
+    (v_mohammad, v_today + 1, '10:00', '11:00'),
+    (v_mohammad, v_today + 2, '18:00', '19:00'),
+    (v_khaled,   v_today + 1, '17:00', '18:00'),
+    (v_khaled,   v_today + 2, '19:00', '20:00'),
+    (v_khaled,   v_today + 3, '11:00', '12:00');
 
   perform public.run_scheduled_jobs();
 end $$;

@@ -227,3 +227,7 @@ label.check input { width: 22px; height: 22px; min-height: 0; margin: 2px 0 0; f
 .sheet h2 { margin: 0; }
 
 select { width: auto; min-width: 118px; }
+
+/* sign up: error under a field */
+.field-error { color: var(--bad); font-size: 0.85rem; font-weight: 600; }
+input[aria-invalid="true"] { border-color: var(--bad); }

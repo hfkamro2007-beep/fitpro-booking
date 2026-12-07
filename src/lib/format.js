@@ -71,3 +71,11 @@ export function dayButtonLabels(dateStr, lang) {
     dayMonth: new Intl.DateTimeFormat(loc, { timeZone: 'UTC', day: 'numeric', month: lang === 'ar' ? 'numeric' : 'short' }).format(d),
   }
 }
+
+// An embedded one-to-one relation (for example a session's payment, since
+// payments.session_id is UNIQUE) comes back as ONE object or null, not an
+// array. asList() turns it into a list either way.
+export function asList(x) {
+  if (Array.isArray(x)) return x
+  return x ? [x] : []
+}

@@ -30,6 +30,8 @@ These accounts are created by `supabase/setup.sql`.
 | Secretary | `secretary@fitpro-demo.com` | `Secretary#2026` |
 | Manager | `manager@fitpro-demo.com` | `Manager#2026` |
 | Extra client, no package (Omar) | `omar@fitpro-demo.com` | `Client#2026` |
+| Trainer (Mohammad Ali) | `mohammad@fitpro-demo.com` | `Trainer#2026` |
+| Trainer (Khaled Hasan) | `khaled@fitpro-demo.com` | `Trainer#2026` |
 
 The extra client Omar is only there so the demo can show a client **without** a package (FR-14) and an
 **expired** package (FR-15).
@@ -39,10 +41,12 @@ The extra client Omar is only there so the demo can show a client **without** a 
 All dates count from **the day you run the setup file**, so they always lie in the future during a demo:
 
 - Trainer Ahmad has available times on the **next Sunday** at 4, 5 and 6 PM.
+- Trainer Mohammad Ali has free times tomorrow (9 and 10 AM) and the day after (6 PM). Trainer Khaled Hasan
+  has free times tomorrow (5 PM), the day after (7 PM) and in 3 days (11 AM).
 - Sara booked Ahmad at 5 PM on that Sunday, so **5 PM is not available** (only 4 PM and 6 PM are shown).
 - Sara has a package of **8 sessions with 5 remaining**. Its purchase date is 20 days before setup.
 - Ahmad has a **Booked session for Sara that started earlier today**, so you can test *End session* and *Record payment* right away.
-- Omar has **one ended session with no payment recorded**, which shows FR-08. He also has one ended session that was paid in cash (20 JOD) and an expired package.
+- Omar has **one ended session with no payment recorded**, which shows FR-08. He also has one ended session that was paid in cash (12 JOD) and an expired package, so he can test **Buy a package**.
 
 **Refresh the demo before presenting.** The sample dates are fixed on the day you run the setup. If a week or
 more has passed, or you have already used the sample sessions, open the Supabase **SQL Editor** and run:
@@ -86,6 +90,9 @@ install anything to deploy.
 1. **Turn off e-mail confirmation**, so a new user can log in right after signing up:
    **Authentication → Sign In / Providers → Email** → switch off **Confirm email** → **Save**.
    (In older dashboards this is under *Authentication → Providers → Email*.)
+   On the same screen, set **Minimum password length** to **8** and **Password requirements** to
+   **Letters and digits** → **Save**. (The database only receives an encrypted password, so this rule is
+   enforced by Supabase Auth. The sign-up screen checks it too.)
 2. **Copy the two values the app needs.** Click the **Connect** button at the top of the project, or go to
    **Project Settings → API Keys**. Copy:
    - the **Project URL**, which looks like `https://abcdefghij.supabase.co`
@@ -123,8 +130,8 @@ If you change an Environment Variable later, go to **Deployments → ⋯ → Red
   to supabase.com and click **Restore project** if you see it. Then run `select public.seed_demo_data();`
   to refresh the sample dates.
 - The session price used by FR-14 is stored in one place: **Table Editor → `app_settings` →
-  `session_price_jod`** (default **20**). **20 JOD is an assumption for the demo and does not come from the
-  SRS.** Change it there if needed. No code change is needed.
+  `session_price_jod`** (**12 JOD**). The price comes from the **Lab 03 interview** (Lab 02 had assumed
+  15 JOD). Change it there if needed. No code change is needed.
 
 ---
 
@@ -158,8 +165,8 @@ If you change an Environment Variable later, go to **Deployments → ⋯ → Red
 | FR-02 | Client books a free time directly | `AvailableTimes.jsx` → database function `book_session` |
 | FR-03 | The booked time is no longer offered: `available_times.is_booked` becomes true (the row is kept, and the session points to it through `sessions.time_id`) | `book_session` (in the same safe step as the booking). Client and Secretary screens list only `is_booked = false` |
 | FR-04 | Trainer adds or removes his available times per day | `MyAvailableTimes.jsx`. Booked times are shown as *Booked* and cannot be removed. The database refuses past or overlapping times |
-| FR-05 | Client sees the sessions remaining in his package | `ClientHome.jsx` |
-| FR-06 | Ending a session deducts one session from the package | `SessionDetails.jsx` → `end_session` |
+| FR-05 | Client sees the sessions remaining in his package (and can buy one when he has none) | `ClientHome.jsx` → `buy_package` |
+| FR-06 | Ending a session deducts one session from the package | `SessionDetails.jsx` → `end_session`. Trainer Home lists past sessions not ended yet |
 | FR-07 | Trainer records payment: amount, date, Cash/CliQ, client | `RecordPayment.jsx` → `record_payment` |
 | FR-08 | Manager sees ended sessions with no payment recorded | `UnpaidSessions.jsx` |
 | FR-09 | Trainer is notified when a client cancels | `cancel_session` creates the notification. Shown in `Notifications.jsx` |
@@ -189,8 +196,8 @@ directly. Only these database functions can:
 |---|---|---|
 | (new) → Booked | `book_session` | By a Client (FR-02) or the Secretary (FR-12). `booked_by` = Client or Secretary |
 | Booked → Ended | `end_session` | Only the session's own trainer, and only from its start time. With a package: remaining − 1 (FR-06) |
-| Booked → Cancelled | `cancel_session` | The client cancels with 24 hours or more left. Nothing is deducted. The trainer is notified (FR-09) |
-| Booked → Late Cancelled | `cancel_session` | Less than 24 hours left. With a package: remaining − 1. Without one: an unpaid payment for the session price. The trainer is notified (FR-14, FR-09) |
+| Booked → Cancelled | `cancel_session` | The client cancels with 24 hours or more left. Nothing is deducted. The trainer is notified (FR-09). The time becomes available again (new free row) |
+| Booked → Late Cancelled | `cancel_session` | Less than 24 hours left. With a package: remaining − 1. Without one: an unpaid payment for the session price. The trainer is notified (FR-14, FR-09). The time becomes available again if it is still in the future |
 | Ended / Cancelled / Late Cancelled | none | Final: ending or cancelling them again is refused |
 
 ### Booking flowchart
@@ -238,7 +245,7 @@ In the database each primary key column is called `id`. The ERD calls it `user_i
 | Table | Why |
 |---|---|
 | `notifications` (id, user_id, session_id, type, created_at) | Added during implementation for FR-09, FR-10 and FR-11, because the DFD has no data store for notifications |
-| `app_settings` (session_price_jod) | Holds the demo session price used by FR-14 (20 JOD, an assumption, see above) |
+| `app_settings` (session_price_jod) | Holds the demo session price used by FR-14 (12 JOD, from the Lab 03 interview, see above) |
 
 Supabase also has its own login tables in the separate `auth` schema (for example `auth.users`, which stores
 passwords). They are part of the Supabase service, not of this design. `users.id` points to `auth.users.id`.
@@ -247,9 +254,20 @@ passwords). They are part of the Supabase service, not of this design. `users.id
 
 - Sign-up always creates a **Client**. Only the Manager can change roles (**Users and roles** screen). This is
   enforced by the database.
-- Cancelling a session does **not** free its time: it stays `is_booked = true`, because no requirement asks to
-  free it. The trainer is notified (FR-09). If he wants to offer that hour again, he adds a **new** available time
-  (FR-04). The database allows this because the old time's session is Cancelled / Late Cancelled.
+- Cancelling a future session makes its time **available again**: `cancel_session` keeps the old time row
+  (still `is_booked = true` and linked to the cancelled session, so each time has at most one session, as in
+  the ERD) and adds a **new** free row with the same trainer, date, start and end. Another client can book it.
+  The deduction rules (FR-14) and the trainer notification (FR-09) do not change.
+- Sign-up checks (in the screen **and** in the database): full name of at least 2 letters, Arabic or English
+  letters and spaces only; an email like `name@example.com`; a Jordanian mobile number of 10 digits starting
+  with 077, 078 or 079. The password (at least 8 characters, with a letter and a number) is checked by the
+  screen and by Supabase Auth (Step 3).
+- A client with no usable package (none, used up or expired) can **buy** one on Client Home: 4 sessions
+  (45 JOD) or 8 sessions (85 JOD). The prices are shown only; no payment record is created. The database
+  (`buy_package`) allows only Clients, only 4 or 8, and refuses if a usable package already exists. The
+  package ends 2 months after the purchase date (FR-15).
+- A trainer's Home lists **past sessions not ended yet** (Booked sessions from before today). He can still
+  end them; `end_session` has no time limit after the start.
 - Booked times cannot be deleted. Only `book_session` can set `is_booked`.
 - All times are shown in Amman time.
 
@@ -264,13 +282,13 @@ passwords). They are part of the Supabase service, not of this design. `users.id
 | Log in | All | – | – | – |
 | Account settings (language switch) | All | – (NFR-04) | – | – |
 | Log out (in Account settings) | All | – | – | – |
-| Client Home | Client | FR-05, FR-15 | 3.0 Track package sessions | – |
+| Client Home (Buy a package) | Client | FR-05, FR-15 | 3.0 Track package sessions | – |
 | Choose trainer and day | Client, Secretary | FR-01, FR-02, FR-12 | 1.0 Book session | – |
 | Available times | Client, Secretary | FR-01, FR-02, FR-03, FR-12 | 1.0 Book session | (new) → Booked |
 | Booking confirmation | Client, Secretary | FR-02, FR-12 | 1.0 Book session | – (shows Booked) |
 | My sessions (Cancel) | Client | FR-13, FR-14, FR-09 | 2.0 Handle cancellations and reminders; 3.0 Track package sessions; 4.0 Record payments (unpaid payment, FR-14) | Booked → Cancelled; Booked → Late Cancelled |
 | Notifications (Client) | Client | FR-10, FR-11 | 2.0 Handle cancellations and reminders | – |
-| Trainer Home (today's sessions) | Trainer | – (NFR-02) | 1.0 Book session (reads) | – |
+| Trainer Home (today's sessions, past sessions not ended yet) | Trainer | FR-06 (NFR-02) | 1.0 Book session (reads) | – |
 | My available times | Trainer | FR-04, FR-03 | 1.0 Book session | – |
 | Session details (End session) | Trainer | FR-06 | 3.0 Track package sessions | Booked → Ended |
 | Record payment form | Trainer | FR-07 | 4.0 Record payments | – |
@@ -313,7 +331,7 @@ src/screens/shared|client|trainer|secretary|manager/   one file per screen
 
 ### For developers: database tests
 
-`supabase/tests/test.sql` (73 checks) checks the ERD rules (`time_id` required and unique, no `payments.client_id`), the security rules (NFR-02, NFR-03), every FSM transition, booking, FR-03,
+`supabase/tests/test.sql` (101 checks) checks the ERD rules (`time_id` required and unique, no `payments.client_id`), sign-up validation, `buy_package`, freed times after a cancel, the security rules (NFR-02, NFR-03), every FSM transition, booking, FR-03,
 FR-04 and FR-06 to FR-15 against a **local** PostgreSQL. It must never run on the real Supabase project.
 
 ```bash

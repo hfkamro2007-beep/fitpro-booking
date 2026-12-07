@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase.js'
 import { useLang } from '../../lib/i18n.jsx'
-import { fmtDate, fmtDateTime, jod } from '../../lib/format.js'
+import { asList, fmtDate, fmtDateTime, jod } from '../../lib/format.js'
 import { Badge, Card, Loading, Message, Screen, StatusBadge } from '../../components/ui.jsx'
 
 export default function SessionDetails() {
@@ -48,7 +48,8 @@ export default function SessionDetails() {
   if (!s) return <Screen title={t('session.title')} back><Message type="error">{t('err.NOT_ALLOWED')}</Message></Screen>
 
   const started = new Date(s.date_time) <= new Date()
-  const paid = s.payments.some((p) => p.paid)
+  const payments = asList(s.payments) // one object or null (payments.session_id is unique)
+  const paid = payments.some((p) => p.paid)
 
   return (
     <Screen title={t('session.title')} back>
@@ -77,8 +78,8 @@ export default function SessionDetails() {
       {s.status === 'Ended' && (
         <Card>
           <h2>{t('nav.payments')}</h2>
-          {s.payments.length === 0 && <p className="muted">{t('pay.none')}</p>}
-          {s.payments.map((p) => (
+          {payments.length === 0 && <p className="muted">{t('pay.none')}</p>}
+          {payments.map((p) => (
             <p key={p.id}>
               {jod(p.amount, lang)} · {p.method ? t(`method.${p.method}`) : '-'} · {fmtDate(p.date, lang)}{' '}
               <Badge kind={p.paid ? 'ok' : 'bad'}>{p.paid ? t('pay.paid') : t('pay.unpaid')}</Badge>
