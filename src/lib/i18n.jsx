@@ -199,6 +199,7 @@ const en = {
   'err.INVALID_NAME': 'Enter your full name: at least 2 letters, using only Arabic or English letters and spaces.',
   'err.INVALID_PASSWORD': 'The password must have at least 8 characters, with at least one letter and one number.',
   'err.SIGNUP_REJECTED': 'Sign up was refused. Please check every field and tick the consent box.',
+  'err.EMAIL_NOT_CONFIRMED': 'Please confirm your email before you log in.',
   'err.HAS_PACKAGE': 'You already have a package with sessions left.',
   'err.BAD_PACKAGE': 'Choose the 4-session or the 8-session package.',
   'err.GENERIC': 'Something went wrong. Please try again.',
@@ -399,6 +400,7 @@ const ar = {
   'err.INVALID_NAME': 'أدخل اسمك الكامل: حرفان على الأقل، بأحرف عربية أو إنجليزية ومسافات فقط.',
   'err.INVALID_PASSWORD': 'يجب أن تتكون كلمة المرور من 8 أحرف على الأقل، وأن تحتوي على حرف واحد ورقم واحد على الأقل.',
   'err.SIGNUP_REJECTED': 'تم رفض إنشاء الحساب. يرجى التحقق من جميع الحقول ووضع علامة على مربع الموافقة.',
+  'err.EMAIL_NOT_CONFIRMED': 'يرجى تأكيد بريدك الإلكتروني قبل تسجيل الدخول.',
   'err.HAS_PACKAGE': 'لديك باقة فيها جلسات متبقية.',
   'err.BAD_PACKAGE': 'اختر باقة الـ 4 جلسات أو باقة الـ 8 جلسات.',
   'err.GENERIC': 'حدث خطأ. يرجى المحاولة مرة أخرى.',
@@ -447,6 +449,7 @@ export function LanguageProvider({ children }) {
     const authCode = error?.code || ''
     const code = ERROR_CODES.find((c) => m.includes(c))
     if (code) return t(`err.${code}`)
+    if (authCode === 'email_not_confirmed' || /email not confirmed/i.test(m)) return t('err.EMAIL_NOT_CONFIRMED')
     if (/invalid login credentials/i.test(m)) return t('err.LOGIN')
     if (/already registered|already exists/i.test(m)) return t('err.EXISTS')
     // Supabase Auth "invalid email" errors

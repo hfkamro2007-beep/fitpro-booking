@@ -41,6 +41,7 @@ export default function SignUp() {
       email: form.email.trim(),
       password: form.password,
       options: {
+        emailRedirectTo: window.location.origin + '/',
         data: { full_name: form.full_name.trim(), phone: form.phone.trim(), data_consent: consent },
       },
     })
