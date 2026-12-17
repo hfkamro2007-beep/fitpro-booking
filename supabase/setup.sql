@@ -225,9 +225,27 @@ begin
     raise exception 'CONSENT_REQUIRED';   -- NFR-03
   end if;
   perform public.check_user_fields(v_name, new.email, v_phone);
-  insert into public.users (id, full_name, email, phone, role, data_consent)
-  values (new.id, v_name, new.email, v_phone, 'Client', true)
-  on conflict (id) do nothing;
+  -- With "Confirm email" on, the profile is made only after the email is
+  -- confirmed (see handle_user_confirmed), so unconfirmed sign ups never
+  -- appear in the Users screen or the client lists.
+  if new.email_confirmed_at is not null then
+    insert into public.users (id, full_name, email, phone, role, data_consent)
+    values (new.id, v_name, new.email, v_phone, 'Client', true)
+    on conflict (id) do nothing;
+  end if;
+  return new;
+end $$;
+
+-- Creates the Client profile when the user confirms the email.
+create or replace function public.handle_user_confirmed() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if old.email_confirmed_at is null and new.email_confirmed_at is not null then
+    insert into public.users (id, full_name, email, phone, role, data_consent)
+    values (new.id, trim(new.raw_user_meta_data ->> 'full_name'), new.email,
+            trim(new.raw_user_meta_data ->> 'phone'), 'Client', true)
+    on conflict (id) do nothing;
+  end if;
   return new;
 end $$;
 
@@ -255,6 +273,11 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
+
+drop trigger if exists on_auth_user_confirmed on auth.users;
+create trigger on_auth_user_confirmed
+  after update of email_confirmed_at on auth.users
+  for each row execute function public.handle_user_confirmed();
 
 -- =====================================================================
 -- 4. BOOKING, ENDING, CANCELLING, PAYMENTS
@@ -665,6 +688,7 @@ revoke all on all tables in schema public from anon;
 
 -- Internal functions are not callable from the app.
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
+revoke execute on function public.handle_user_confirmed() from public, anon, authenticated;
 revoke execute on function public.check_available_time() from public, anon, authenticated;
 revoke execute on function public.usable_package(uuid) from public, anon, authenticated;
 revoke execute on function public.book_session(uuid, uuid) from public, anon;

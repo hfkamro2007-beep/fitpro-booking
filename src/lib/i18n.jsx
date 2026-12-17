@@ -18,7 +18,7 @@ const en = {
   'auth.haveAccount': 'Already have an account?',
   'auth.noAccount': 'New to FitPro?',
   'auth.consent': 'I agree that FitPro Personal Trainers stores and uses my personal data (name, email, phone and training sessions) to manage my bookings.',
-  'auth.checkEmail': 'Account created. Please confirm your email, then log in.',
+  'auth.checkEmail': 'We sent a link to your email. Open it to finish creating your account, then log in.',
   'auth.noProfile': 'Your account has no user profile. Please contact the manager.',
 
   'field.fullName': 'Full name',
@@ -219,7 +219,7 @@ const ar = {
   'auth.haveAccount': 'لديك حساب؟',
   'auth.noAccount': 'جديد في FitPro؟',
   'auth.consent': 'أوافق على أن تحفظ FitPro Personal Trainers بياناتي الشخصية (الاسم والبريد الإلكتروني والهاتف وجلسات التدريب) وتستخدمها لإدارة حجوزاتي.',
-  'auth.checkEmail': 'تم إنشاء الحساب. يرجى تأكيد بريدك الإلكتروني ثم تسجيل الدخول.',
+  'auth.checkEmail': 'أرسلنا رابطاً إلى بريدك الإلكتروني. افتحه لإكمال إنشاء حسابك، ثم سجّل الدخول.',
   'auth.noProfile': 'لا يوجد ملف مستخدم لحسابك. يرجى التواصل مع المدير.',
 
   'field.fullName': 'الاسم الكامل',

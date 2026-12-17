@@ -50,6 +50,11 @@ insert into auth.users (id, email, raw_user_meta_data) values
   ('10000000-0000-4000-a000-000000000002', 'newclient@x.com', '{"full_name":"New Client","phone":"0791111111","data_consent":true}'),
   ('10000000-0000-4000-a000-000000000003', 'trainer2@x.com',  '{"full_name":"Second Trainer","phone":"0771111111","data_consent":true}'),
   ('10000000-0000-4000-a000-000000000004', 'arabic@x.com',    '{"full_name":"سارة أحمد","phone":"0781111111","data_consent":true}');
+select pg_temp.ok(not exists (select 1 from users where id::text like '10000000-%'), 'no profile before the email is confirmed');
+update auth.users set email_confirmed_at = now() where id::text like '10000000-%';
+select pg_temp.ok((select count(*) from users where id::text like '10000000-%') = 3, 'confirming the email creates the profile');
+update auth.users set email_confirmed_at = now() where id = '10000000-0000-4000-a000-000000000002';
+select pg_temp.ok((select count(*) from users where id::text like '10000000-%') = 3, 'confirming again creates no second profile');
 select pg_temp.ok((select role from users where email = 'newclient@x.com') = 'Client', 'sign up creates a Client');
 select pg_temp.ok(exists (select 1 from users where full_name = 'سارة أحمد'), 'sign up: Arabic name with 078 phone accepted');
 update users set role = 'Trainer' where email = 'trainer2@x.com';
@@ -128,7 +133,7 @@ select pg_temp.fails($$insert into available_times (trainer_id, date, start_time
 select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values (auth.uid(), amman_today() - 1, '10:00', '11:00')$$, 'TIME_IN_PAST', 'FR-04 past time refused');
 select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time) values ('10000000-0000-4000-a000-000000000003', amman_today() + 20, '06:00', '07:00')$$, 'row-level security', 'trainer cannot add times for another trainer');
 delete from available_times where date = amman_today() + 3 and start_time = '10:00';
-select pg_temp.ok(not exists (select 1 from available_times where trainer_id = :ahmad and date = amman_today() + 3), 'FR-04 trainer removes a time');
+select pg_temp.ok(not exists (select 1 from available_times where trainer_id = :ahmad and date = amman_today() + 3 and start_time = '10:00'), 'FR-04 trainer removes a time');
 select pg_temp.fails($$insert into available_times (trainer_id, date, start_time, end_time, is_booked) values (auth.uid(), amman_today() + 4, '10:00', '11:00', true)$$, 'row-level security', 'trainer cannot add a time as already booked');
 delete from available_times where id = :'slot4';
 select pg_temp.ok(exists (select 1 from available_times where id = :'slot4'), 'trainer cannot remove a booked time');
