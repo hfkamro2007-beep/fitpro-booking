@@ -93,6 +93,21 @@ select pg_temp.ok((select count(*) from packages) = 2, 'NFR-02 trainer sees only
 select pg_temp.ok(not exists (select 1 from packages where client_id = '10000000-0000-4000-a000-000000000002'), 'NFR-02 no other packages');
 select pg_temp.fails('update packages set remaining_sessions = 8', 'permission denied', 'trainer cannot edit packages directly');
 reset role;
+-- the second trainer cannot read Ahmad's sessions
+select pg_temp.login('10000000-0000-4000-a000-000000000003');
+select pg_temp.ok(not exists (select 1 from sessions where trainer_id = :ahmad), 'NFR-02 a trainer cannot read another trainer''s sessions');
+select pg_temp.ok((select count(*) from sessions) = 1, 'NFR-02 the second trainer sees only his own session');
+reset role;
+
+-- ---------- Secretary Home: the secretary reads all sessions with client and trainer names ----------
+create temp table all_sessions as select count(*) as n from sessions;
+grant select on all_sessions to authenticated;
+select pg_temp.login(:secretary);
+select pg_temp.ok((select count(*) from sessions) = (select n from all_sessions), 'secretary reads all sessions (every trainer)');
+select pg_temp.ok(exists (select 1 from sessions where trainer_id = '10000000-0000-4000-a000-000000000003'), 'secretary reads the second trainer''s session too');
+select pg_temp.ok(not exists (select 1 from sessions s left join users c on c.id = s.client_id left join users t on t.id = s.trainer_id
+                              where c.full_name is null or t.full_name is null), 'secretary reads the client and trainer name of every session');
+reset role;
 
 -- ---------- client sees only own data; cannot change role or write sessions ----------
 select pg_temp.login(:sara);

@@ -154,6 +154,10 @@ const en = {
   'pay.noMethod': 'Not paid yet',
 
   'secretary.intro': 'A client called or sent a WhatsApp message? Book the session for them here.',
+  'secretary.today': "Today's bookings",
+  'secretary.upcoming': 'Upcoming bookings',
+  'secretary.noToday': 'No bookings today',
+  'secretary.noUpcoming': 'No upcoming bookings',
   'secretary.chooseClient': 'Choose the client',
   'secretary.search': 'Search by name or phone',
   'secretary.noClients': 'No clients found',
@@ -355,6 +359,10 @@ const ar = {
   'pay.noMethod': 'لم يُدفع بعد',
 
   'secretary.intro': 'اتصل عميل أو أرسل رسالة واتساب؟ احجز له الجلسة من هنا.',
+  'secretary.today': 'حجوزات اليوم',
+  'secretary.upcoming': 'الحجوزات القادمة',
+  'secretary.noToday': 'لا توجد حجوزات اليوم',
+  'secretary.noUpcoming': 'لا توجد حجوزات قادمة',
   'secretary.chooseClient': 'اختر العميل',
   'secretary.search': 'ابحث بالاسم أو الهاتف',
   'secretary.noClients': 'لا يوجد عملاء',
