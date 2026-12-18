@@ -122,6 +122,28 @@ select pg_temp.fails($$insert into available_times (trainer_id, date, start_time
 reset role;
 select pg_temp.ok((select role from users where id = :sara) = 'Client', 'client cannot make himself Manager');
 
+-- ---------- FR-18: a user corrects his own name and phone ----------
+select pg_temp.login('10000000-0000-4000-a000-000000000002');
+select pg_temp.ok((select full_name from update_my_profile('Nour Client', '0789999999')) = 'Nour Client', 'FR-18 user corrects his name');
+select pg_temp.fails($$select update_my_profile('N', '0789999999')$$, 'INVALID_NAME', 'FR-18 one-letter name refused');
+select pg_temp.fails($$select update_my_profile('  ', '0789999999')$$, 'INVALID_NAME', 'FR-18 empty name refused');
+select pg_temp.fails($$select update_my_profile('Nour Client', '0761234567')$$, 'INVALID_PHONE', 'FR-18 phone starting 076 refused');
+update users set data_consent = false, role = 'Manager', email = 'hacked@x.com' where id = auth.uid();
+reset role;
+select pg_temp.ok((select phone from users where id = '10000000-0000-4000-a000-000000000002') = '0789999999', 'FR-18 phone saved');
+select pg_temp.ok((select role = 'Client' and data_consent and email = 'newclient@x.com' from users where id = '10000000-0000-4000-a000-000000000002'),
+  'FR-18 role, email and data_consent unchanged (no direct update of own row)');
+select pg_temp.ok((select count(*) from users where full_name = 'Nour Client') = 1, 'FR-18 only the caller''s row changed');
+select pg_temp.fails($$set local role anon; select update_my_profile('Nour Client', '0789999999')$$, 'permission denied', 'FR-18 anon cannot call update_my_profile');
+update users set full_name = 'New Client', phone = '0791111111' where id = '10000000-0000-4000-a000-000000000002';
+
+-- ---------- FR-21: the manager reads every session with its payment ----------
+select pg_temp.login(:manager);
+select pg_temp.ok((select count(*) from sessions) = (select n from all_sessions), 'FR-21 manager reads all sessions');
+select pg_temp.ok(exists (select 1 from sessions s join payments p on p.session_id = s.id where s.trainer_id = '10000000-0000-4000-a000-000000000003'),
+  'FR-21 manager reads payments of every trainer''s sessions');
+reset role;
+
 -- ---------- FR-01/02/03: booking ----------
 select pg_temp.login(:sara);
 select pg_temp.ok((select count(*) from available_times where trainer_id = :ahmad and not is_booked) = 2, 'FR-01 Sunday shows 4 PM and 6 PM only (5 PM is_booked)');

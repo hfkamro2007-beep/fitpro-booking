@@ -1,4 +1,5 @@
-// Manager Dashboard: key numbers and links to the manager screens.
+// Manager Dashboard: key numbers and links to the manager screens
+// (Today / Upcoming open All bookings, FR-21).
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../../lib/supabase.js'
@@ -39,8 +40,8 @@ export default function Dashboard() {
   }, [])
 
   const tiles = stats && [
-    ['dash.today', stats.today, null, 'calendar'],
-    ['dash.upcoming', stats.upcoming, null, 'list'],
+    ['dash.today', stats.today, '/bookings', 'calendar'],
+    ['dash.upcoming', stats.upcoming, '/bookings', 'list'],
     ['nav.unpaid', stats.unpaid, '/unpaid', 'alert', stats.unpaid > 0],
     ['dash.activePkgs', stats.activePkgs, '/packages', 'box'],
     ['dash.expiredPkgs', stats.expiredPkgs, '/packages', 'box'],
@@ -65,6 +66,7 @@ export default function Dashboard() {
           })}
         </div>
       )}
+      <Link className="btn btn-block btn-ghost" to="/bookings"><Icon name="list" /> {t('nav.allBookings')}</Link>
       <Link className="btn btn-block btn-ghost" to="/users"><Icon name="users" /> {t('nav.users')}</Link>
     </Screen>
   )

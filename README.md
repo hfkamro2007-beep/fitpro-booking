@@ -176,6 +176,9 @@ If you change an Environment Variable later, go to **Deployments → ⋯ → Red
 | FR-13 | Client cancels a booked session | `MySessions.jsx` → `cancel_session` |
 | FR-14 | Cancelling less than 24 hours before counts as used: package −1, or an unpaid payment for the session price | `cancel_session`. The warning is in `MySessions.jsx` |
 | FR-15 | A package ends 2 months after the purchase date | `packages.expiry_date` (calculated) and `run_scheduled_jobs` sets `active = false` |
+| FR-18 | A user views and corrects his own personal data (full name and phone; email and role are read-only), with the same rules as Sign up | `Settings.jsx` → database function `update_my_profile`, which changes only `full_name` and `phone` of the caller's own row. Direct updates of `users` stay Manager-only (RLS), so nobody can change his own role or data consent |
+| FR-19 | Manager adds or removes a Trainer or Secretary account | `UsersRoles.jsx`: the Manager makes a user a Trainer or Secretary by changing his role, and removes it by changing the role back to Client. Accounts are not deleted, so their old sessions and payments stay correct |
+| FR-21 | Manager sees all bookings and recorded payments in one place | `AllBookings.jsx` (route `/bookings`): every session, newest first, with date and time, client, trainer, status and payment (*Paid* or *Unpaid* + amount, or *No payment*), and a status filter. Opened from the Dashboard (*Today*, *Upcoming* and the *All bookings* button) |
 
 ### Non-functional requirements
 
@@ -280,7 +283,7 @@ passwords). They are part of the Supabase service, not of this design. `users.id
 | Welcome | All | – (NFR-04, NFR-05) | – | – |
 | Sign up (with consent box) | New user → Client | – (NFR-03) | – | – |
 | Log in | All | – | – | – |
-| Account settings (language switch) | All | – (NFR-04) | – | – |
+| Account settings (correct name and phone, language switch) | All | FR-18 (NFR-04) | – | – |
 | Log out (in Account settings) | All | – | – | – |
 | Client Home (Buy a package) | Client | FR-05, FR-15 | 3.0 Track package sessions | – |
 | Choose trainer and day | Client, Secretary | FR-01, FR-02, FR-12 | 1.0 Book session | – |
@@ -297,9 +300,10 @@ passwords). They are part of the Supabase service, not of this design. `users.id
 | Book for a client (choose the client) | Secretary | FR-12 | 1.0 Book session | – (then the booking flow above) |
 | Manager Dashboard | Manager | FR-08, FR-15 (summary) | 3.0 Track package sessions; 4.0 Record payments | – |
 | Sessions without payment | Manager | FR-08 | 4.0 Record payments | – |
-| Users and roles | Manager | – (Users data store rule) | – | – |
+| Users and roles | Manager | FR-19 (Users data store rule) | – | – |
 | Packages (expired shown) | Manager | FR-15 | 3.0 Track package sessions | – |
 | Payments list | Manager | FR-07, FR-14 | 4.0 Record payments | – |
+| All bookings | Manager | FR-21 | 1.0 Book session (reads); 4.0 Record payments (reads) | – |
 
 ---
 
@@ -331,7 +335,7 @@ src/screens/shared|client|trainer|secretary|manager/   one file per screen
 
 ### For developers: database tests
 
-`supabase/tests/test.sql` (101 checks) checks the ERD rules (`time_id` required and unique, no `payments.client_id`), sign-up validation, `buy_package`, freed times after a cancel, the security rules (NFR-02, NFR-03), every FSM transition, booking, FR-03,
+`supabase/tests/test.sql` (119 checks) checks the ERD rules (`time_id` required and unique, no `payments.client_id`), sign-up validation, `buy_package`, freed times after a cancel, the security rules (NFR-02, NFR-03), every FSM transition, booking, FR-03,
 FR-04 and FR-06 to FR-15 against a **local** PostgreSQL. It must never run on the real Supabase project.
 
 ```bash

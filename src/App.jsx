@@ -29,6 +29,7 @@ import UnpaidSessions from './screens/manager/UnpaidSessions.jsx'
 import UsersRoles from './screens/manager/UsersRoles.jsx'
 import Packages from './screens/manager/Packages.jsx'
 import Payments from './screens/manager/Payments.jsx'
+import AllBookings from './screens/manager/AllBookings.jsx'
 
 const HOME = {
   Client: <ClientHome />,
@@ -99,6 +100,7 @@ export default function App() {
       <Route path="/users" element={<Only roles={M}><UsersRoles /></Only>} />
       <Route path="/packages" element={<Only roles={M}><Packages /></Only>} />
       <Route path="/payments" element={<Only roles={M}><Payments /></Only>} />
+      <Route path="/bookings" element={<Only roles={M}><AllBookings /></Only>} />
 
       <Route path="*" element={<Navigate to="/home" replace />} />
     </Routes>
